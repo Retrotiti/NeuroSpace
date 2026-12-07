@@ -5,10 +5,11 @@ import { auth, googleProvider } from "./firebase";
 import * as store from "./store";
 import type { Etat, Info, Sujet } from "./store";
 import { fond } from "./background";
+import { creerCerveau } from "./brain";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.2 · étape 2";
+const VERSION = "v0.3 · cerveau";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -34,6 +35,47 @@ let etat: Etat = store.vide();
 let liste: Liste = "toutes";
 let filtreSujet: string | null = null;
 let feuille: Feuille = null;
+
+// ---------- Cerveau ----------
+const memo = (k: string, d: string) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const noter = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* indisponible */ } };
+let vue = memo("ns.vue", "cerveau") as "cerveau" | "liste";
+let troisD = memo("ns.3d", "0") === "1";
+let selection: string | null = null; // info choisie dans le cerveau
+let liaison = false; // mode « relier » : toucher une autre info crée ou retire le lien
+const cerveau = creerCerveau($<HTMLCanvasElement>("cerveau"), surTouche);
+cerveau.mode(troisD);
+
+function majCerveau() {
+  const actif = !!compte && vue === "cerveau" && !feuille;
+  cerveau.activer(actif);
+  if (!actif) return;
+  if (selection && !etat.infos.some((i) => i.id === selection)) { selection = null; liaison = false; }
+  cerveau.selection(selection);
+  cerveau.filtre(filtreSujet && sujetDe(filtreSujet) ? descendants(filtreSujet) : null);
+}
+function surTouche(t: { id: string; info: boolean } | null) {
+  if (!t) { if (!liaison) selection = null; }
+  else if (!t.info) filtreSujet = filtreSujet === t.id ? null : t.id; // toucher un noyau met son amas en avant
+  else if (liaison && selection && t.id !== selection) basculerLien(selection, t.id);
+  else selection = t.id;
+  rendre();
+}
+// Un lien vaut dans les deux sens, quel que soit le côté où il est rangé.
+function voisins(id: string): Info[] {
+  const moi = etat.infos.find((i) => i.id === id);
+  return etat.infos.filter((i) => i.id !== id && (i.liens.includes(id) || !!moi?.liens.includes(i.id)));
+}
+function basculerLien(a: string, b: string) {
+  const A = etat.infos.find((i) => i.id === a), B = etat.infos.find((i) => i.id === b);
+  if (!A || !B || a === b) return;
+  if (A.liens.includes(b) || B.liens.includes(a)) {
+    if (A.liens.includes(b)) store.majInfo(a, { liens: A.liens.filter((x) => x !== b) });
+    if (B.liens.includes(a)) store.majInfo(b, { liens: B.liens.filter((x) => x !== a) });
+    toast("Lien retiré");
+  } else { store.majInfo(a, { liens: [...A.liens, b] }); toast("Infos reliées"); }
+}
+const simple = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]!));
 const val = (id: string) => ($<HTMLInputElement>(id)?.value ?? "");
@@ -111,32 +153,65 @@ function synchro(): { cls: string; texte: string } {
 // ---------- Écran principal ----------
 function rendre() {
   arrierePlan.activer(!compte);
+  majCerveau();
+  const enCerveau = !!compte && vue === "cerveau";
+  app.classList.toggle("cerveau", enCerveau);
   if (!authPret) { app.innerHTML = `<p class="vide">Chargement…</p>`; return; }
   if (!compte) { rendreConnexion(); return; }
   const sy = synchro();
   const nb = { toutes: etat.infos.length, favoris: etat.infos.filter((i) => i.favori).length, organiser: etat.infos.filter(sansSujet).length };
   const onglet = (v: Liste, nom: string, n?: number) =>
     `<button data-act="liste" data-v="${v}" aria-pressed="${liste === v}">${nom}${n === undefined ? "" : ` <span>${n}</span>`}</button>`;
-  const l = visibles();
-  const videTexte = !etat.pret ? "Chargement…"
-    : etat.infos.length === 0 ? "Ton cerveau est vide pour l'instant.<br>Appuie sur + pour noter ta première info."
-    : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
-    : "Aucune info ici.";
-  app.innerHTML = `
+  const tete = `
     <header class="haut">
       <div class="ligne">
         <h1>Neuro<b>Space</b></h1>
-        <span class="sync"><span class="dot ${sy.cls}"></span>${sy.texte}</span>
+        <span class="sync" title="${sy.texte}"><span class="dot ${sy.cls}"></span><span class="st">${sy.texte}</span></span>
+        <button class="vue" data-act="vue">${enCerveau ? "☰ Liste" : "◉ Cerveau"}</button>
         <button class="rond" data-act="reglages" aria-label="Réglages">⚙</button>
       </div>
-      <nav class="defile onglets" aria-label="Listes">
+      ${enCerveau ? "" : `<nav class="defile onglets" aria-label="Listes">
         ${onglet("toutes", "Toutes", nb.toutes)}${onglet("recentes", "Récentes")}${onglet("favoris", "Favoris", nb.favoris)}${onglet("organiser", "À organiser", nb.organiser)}
-      </nav>
+      </nav>`}
       <div class="defile puces" aria-label="Sujets">
-        ${arbre().map(({ s, niv }) => `<button data-act="sujet" data-id="${s.id}" aria-pressed="${filtreSujet === s.id && liste !== "organiser"}" style="--c:${esc(s.couleur)}"><i></i>${niv ? "› " : ""}${esc(s.nom)}</button>`).join("")}
+        ${arbre().map(({ s, niv }) => `<button data-act="sujet" data-id="${s.id}" aria-pressed="${filtreSujet === s.id && (enCerveau || liste !== "organiser")}" style="--c:${esc(s.couleur)}"><i></i>${niv ? "› " : ""}${esc(s.nom)}</button>`).join("")}
         <button data-act="sujets" class="gerer">${etat.sujets.length ? "Gérer" : "+ Créer un sujet"}</button>
       </div>
-    </header>
+    </header>`;
+  const plus = `<button class="fab" data-act="nouvelle" aria-label="Nouvelle info">+</button>`;
+  const vide = "Ton cerveau est vide pour l'instant.<br>Appuie sur + pour noter ta première info.";
+
+  if (enCerveau) {
+    const sel = selection ? etat.infos.find((i) => i.id === selection) : undefined;
+    let carte = "";
+    if (sel) {
+      const s = sujetDe(sel.sujetId), nv = voisins(sel.id).length;
+      carte = `<section class="carte" style="--c:${s ? esc(s.couleur) : "var(--line)"}">
+        ${liaison
+          ? `<p class="t">Relier « ${esc(sel.titre)} »</p><p class="x">Touche une autre info dans le cerveau pour la relier ou la délier.</p>`
+          : `<p class="t">${esc(sel.titre)}</p>${sel.texte ? `<p class="x">${esc(sel.texte.slice(0, 160))}</p>` : ""}
+             <p class="m">${s ? esc(s.nom) : "À organiser"} ${points(sel.importance)} ${nv} lien${nv > 1 ? "s" : ""}</p>`}
+        <div class="ligne">
+          <button class="primaire" data-act="ouvrir" data-id="${sel.id}">Ouvrir</button>
+          <button data-act="relier" aria-pressed="${liaison}">${liaison ? "Terminer" : "Relier"}</button>
+          <button class="rond" data-act="deselect" aria-label="Fermer">✕</button>
+        </div></section>`;
+    }
+    app.innerHTML = `${tete}
+      ${etat.pret && !etat.infos.length ? `<p class="vide">${vide}</p>` : ""}
+      <div class="outils">
+        <button data-act="dim" aria-label="Basculer entre 2D et 3D">${troisD ? "3D" : "2D"}</button>
+        <button data-act="recentrer" aria-label="Recentrer la vue">◎</button>
+      </div>${carte}${plus}`;
+    return;
+  }
+
+  const l = visibles();
+  const videTexte = !etat.pret ? "Chargement…"
+    : etat.infos.length === 0 ? vide
+    : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
+    : "Aucune info ici.";
+  app.innerHTML = `${tete}
     ${l.length ? `<ul class="infos">${l.map((i) => {
       const s = sujetDe(i.sujetId);
       return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
@@ -148,7 +223,7 @@ function rendre() {
         <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
       </li>`;
     }).join("")}</ul>` : `<p class="vide">${videTexte}</p>`}
-    <button class="fab" data-act="nouvelle" aria-label="Nouvelle info">+</button>`;
+    ${plus}`;
 }
 
 function rendreConnexion() {
@@ -183,6 +258,7 @@ window.addEventListener("popstate", () => {
 
 function rendreFeuille() {
   feuilleEl.hidden = !feuille;
+  majCerveau();
   document.body.classList.toggle("fige", !!feuille);
   if (!feuille) { feuilleEl.innerHTML = ""; return; }
   const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
@@ -209,11 +285,25 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
     </div>
     <button class="bascule" data-act="ed-favori" aria-pressed="${f.favori}">★ Favori</button>
     <button class="primaire" data-act="fermer">Enregistrer</button>
-    ${o ? `<p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
+    ${o ? `<div class="etiquette">Liens avec d'autres infos<div id="liens">${htmlLiens(o.id)}</div></div>
+      <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
       <button class="danger" data-act="demander-suppr">Supprimer cette info</button>
       <div class="confirme" id="confirme" hidden><p>Supprimer définitivement cette info ?</p>
         <div class="ligne"><button class="danger plein" data-act="suppr-info">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
   </div>`;
+}
+
+function htmlLiens(id: string): string {
+  return `${voisins(id).map((i) => `<div class="lien"><span>${esc(i.titre)}</span><button class="rond" data-act="delier" data-id="${i.id}" aria-label="Retirer le lien">✕</button></div>`).join("")}
+    <button data-act="choisir-lien">+ Relier à une autre info</button>
+    <div id="choix" hidden><input id="l-rech" placeholder="Chercher une info…" autocomplete="off" aria-label="Chercher une info à relier"><div id="l-liste"></div></div>`;
+}
+function remplirChoix() {
+  if (feuille?.type !== "info" || !feuille.id) return;
+  const moi = feuille.id, q = simple(val("l-rech")), deja = new Set(voisins(moi).map((i) => i.id));
+  const l = etat.infos.filter((i) => i.id !== moi && !deja.has(i.id) && (!q || simple(i.titre + " " + i.texte).includes(q)))
+    .sort((a, b) => b.modifieLe - a.modifieLe).slice(0, 20);
+  $("l-liste").innerHTML = l.length ? l.map((i) => `<button data-act="lier" data-id="${i.id}">${esc(i.titre)}</button>`).join("") : `<p class="msg">Aucune info trouvée.</p>`;
 }
 
 // Enregistre à la fermeture : rien à faire de plus pour l'utilisateur.
@@ -302,6 +392,13 @@ function agir(act: string, el: HTMLElement) {
       break;
     }
     case "fermer": fermer(); break;
+    case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
+    case "dim": troisD = !troisD; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); rendre(); break;
+    case "recentrer": cerveau.recentrer(); break;
+    case "relier": liaison = !liaison; rendre(); break;
+    case "deselect": selection = null; liaison = false; rendre(); break;
+    case "choisir-lien": $("choix").hidden = false; remplirChoix(); $("l-rech").focus(); break;
+    case "lier": case "delier": if (feuille?.type === "info" && feuille.id) basculerLien(feuille.id, id); break;
     case "importance": if (feuille?.type === "info") { feuille.importance = Number(v); presser("importance", v); } break;
     case "ed-favori": if (feuille?.type === "info") { feuille.favori = !feuille.favori; el.setAttribute("aria-pressed", String(feuille.favori)); } break;
     case "demander-suppr": $("confirme").hidden = false; $("confirme").scrollIntoView({ block: "nearest" }); break;
@@ -341,6 +438,7 @@ document.addEventListener("change", (e) => {
   champ.hidden = el.value !== "__nouveau";
   if (!champ.hidden) champ.focus();
 });
+document.addEventListener("input", (e) => { if ((e.target as HTMLElement).id === "l-rech") remplirChoix(); });
 
 // ---------- Connexion ----------
 async function connexion() {
@@ -363,7 +461,9 @@ async function connexion() {
 
 function surDonnees(e: Etat) {
   etat = e;
+  cerveau.donnees(e.infos, e.sujets);
   rendre();
+  if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
 }
 function entrer(c: typeof compte) {

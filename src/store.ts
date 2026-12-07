@@ -157,4 +157,12 @@ function semerDemo() {
     mk("i3", "Rouleaux de pièces", "2 € et 1 € : 25 pièces. 50, 20 et 10 cts : 40 pièces.", "s4", 5, true, 2),
     mk("i4", "Idée à ranger", "", null, 2, false, 3),
   ];
+  etat.infos[0].liens = ["i3"]; etat.infos[1].liens = ["i1"];
+  const n = Number(new URLSearchParams(location.search).get("demo"));
+  if (n > 0) { // grand jeu d'essai pour vérifier la fluidité
+    const coul = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
+    etat.sujets = Array.from({ length: 14 }, (_, k) => ({ id: "s" + k, nom: "Sujet " + (k + 1), couleur: coul[k % 10], parentId: k > 9 ? "s" + (k - 10) : null, creeLe: t + k }));
+    etat.infos = Array.from({ length: n }, (_, k) => mk("i" + k, "Info " + k, "", Math.random() < 0.06 ? null : "s" + Math.floor(Math.random() ** 1.6 * 14), 1 + (k % 5), k % 9 === 0, k % 30));
+    etat.infos.forEach((i, k) => { if (k % 4 === 0) i.liens = ["i" + Math.floor(Math.random() * n)]; });
+  }
 }

@@ -6,10 +6,11 @@ import * as store from "./store";
 import type { Etat, Info, Sujet } from "./store";
 import { fond } from "./background";
 import { creerCerveau } from "./brain";
+import * as drive from "./drive";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.5 · français";
+const VERSION = "v0.6 · drive";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -168,6 +169,7 @@ function rendre() {
       <div class="ligne">
         <h1>Neuro<b>Space</b></h1>
         <span class="sync" title="${sy.texte}"><span class="dot ${sy.cls}"></span><span class="st">${sy.texte}</span></span>
+        ${driveEtat === "a-autoriser" || driveEtat === "erreur" ? `<button class="rond nuage" data-act="drive-maj" aria-label="Mettre à jour la copie Drive">☁</button>` : ""}
         <button class="rond" data-act="console" aria-label="Console de commandes">&gt;_</button>
         <button class="rond" data-act="vue" aria-label="${enCerveau ? "Afficher la liste" : "Afficher le cerveau"}">${enCerveau ? "☰" : "◉"}</button>
         <button class="rond" data-act="reglages" aria-label="Réglages">⚙</button>
@@ -467,6 +469,59 @@ document.addEventListener("submit", (e) => {
   e.preventDefault(); lancerCommande(val("cmd"));
 });
 
+// ---------- Copie Google Drive ----------
+type DriveEtat = "off" | "ok" | "envoi" | "attente" | "a-autoriser" | "erreur";
+let driveEtat: DriveEtat = drive.active() ? "attente" : "off";
+let minuterieDrive = 0;
+function htmlDrive(): string {
+  if (!drive.configure()) return `<p class="msg">Pas encore configurée.</p>`;
+  if (!drive.active()) return `<p class="msg">Écrit une copie lisible de tes infos dans ton Google Drive (« ${drive.NOM_FICHIER} »), pour que Claude puisse y chercher tes réponses. Les infos cachées n'y sont jamais en clair.</p>
+    <button class="primaire" data-act="drive-activer" style="margin-top:12px">Activer la copie Drive</button>`;
+  const d = drive.derniereCopie();
+  const etatTexte: Record<DriveEtat, string> = {
+    off: "", ok: "À jour", envoi: "Envoi en cours…", attente: "En attente du réseau",
+    "a-autoriser": "Autorisation Google à renouveler", erreur: "Erreur d'envoi",
+  };
+  const cls = driveEtat === "ok" ? "ok" : driveEtat === "envoi" ? "bleu" : driveEtat === "erreur" || driveEtat === "a-autoriser" ? "warn" : "";
+  return `<dl class="stat">
+      <dt>État</dt><dd><span class="dot ${cls}"></span>${etatTexte[driveEtat]}</dd>
+      <dt>Fichier</dt><dd>${esc(drive.NOM_FICHIER)}</dd>
+      <dt>Copie</dt><dd>${d ? new Date(d).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "jamais"}</dd>
+    </dl>
+    <div class="row" style="margin-top:12px"><button data-act="drive-maj">Mettre à jour</button><button data-act="drive-off">Désactiver</button></div>`;
+}
+function majDriveUi() {
+  if (feuille?.type === "reglages") rendreFeuille();
+  rendre();
+}
+// Appelée après chaque changement : attend quelques secondes de calme, puis envoie si quelque chose a changé.
+function planifierCopie(delai = 6000) {
+  if (!compte || !drive.configure() || !drive.active() || store.DEMO) return;
+  clearTimeout(minuterieDrive);
+  minuterieDrive = window.setTimeout(() => copieDrive(false), delai);
+}
+async function copieDrive(forcer: boolean) {
+  if (!compte || !etat.pret || !drive.active()) return;
+  const { corps, empreinte } = drive.texte(etat.infos, etat.sujets);
+  if (!forcer && drive.dejaEnvoye(empreinte)) { if (driveEtat !== "ok") { driveEtat = "ok"; majDriveUi(); } return; }
+  if (!navigator.onLine) { driveEtat = "attente"; majDriveUi(); return; }
+  if (!drive.jetonValide()) { driveEtat = "a-autoriser"; majDriveUi(); return; }
+  driveEtat = "envoi"; majDriveUi();
+  try { await drive.envoyer(compte.uid, corps, empreinte); driveEtat = "ok"; if (forcer) toast("Copie Drive à jour"); }
+  catch (e: any) { driveEtat = e?.message === "jeton" ? "a-autoriser" : "erreur"; }
+  majDriveUi();
+}
+// Depuis un appui : renouvelle l'autorisation si besoin, puis envoie.
+async function driveDepuisAppui(premiereFois: boolean) {
+  if (!compte) return;
+  if (!drive.pret()) { toast("Connexion à Google… réessaie dans une seconde"); drive.preparer(compte.email).catch(() => toast("Impossible de joindre Google")); return; }
+  try {
+    if (premiereFois || !drive.jetonValide()) await drive.autoriser(premiereFois);
+    if (premiereFois) drive.activer(true);
+    await copieDrive(true);
+  } catch { toast("Autorisation Google annulée"); }
+}
+
 function htmlReglages(): string {
   const sy = synchro(), h = sante();
   return `<div class="champs">
@@ -484,6 +539,7 @@ function htmlReglages(): string {
       <dt>Pas consultées depuis 90 jours</dt><dd>${h.oubliees}</dd>
     </dl></section>
     <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
+    <section class="panneau"><p class="titre">Copie Google Drive</p>${htmlDrive()}</section>
     <button data-act="deconnexion">Se déconnecter</button>
     <p class="pied">${VERSION}</p>
   </div>`;
@@ -499,7 +555,10 @@ function agir(act: string, el: HTMLElement) {
     case "connexion": connexion(); break;
     case "deconnexion": fermer(); signOut(auth); break;
     case "style": poserStyle(v as Style); feuille ? rendreFeuille() : rendre(); break;
-    case "reglages": ouvrir({ type: "reglages" }); break;
+    case "reglages": ouvrir({ type: "reglages" }); if (compte && drive.configure()) drive.preparer(compte.email).catch(() => {}); break;
+    case "drive-activer": driveDepuisAppui(true); break;
+    case "drive-maj": driveDepuisAppui(false); break;
+    case "drive-off": drive.activer(false); driveEtat = "off"; majDriveUi(); toast("Copie Drive désactivée (le fichier reste dans ton Drive)"); break;
     case "console": ouvrir({ type: "console" }); break;
     case "cmd": if (el.dataset.arg === "1") { const c = $<HTMLInputElement>("cmd"); c.value = v + " "; c.focus(); } else lancerCommande(v); break;
     case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
@@ -586,17 +645,19 @@ function surDonnees(e: Etat) {
   rendre();
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
+  if (e.pret) planifierCopie();
 }
 function entrer(c: typeof compte) {
   compte = c; authPret = true; connexionEnCours = false;
   etat = store.vide(); liste = "toutes"; filtreSujet = null;
   if (c) store.ecouter(c.uid, surDonnees); else store.arreter();
+  if (c && drive.configure() && drive.active()) drive.preparer(c.email).catch(() => {});
   rendre();
 }
 if (store.DEMO) entrer({ uid: "demo", email: "demo@exemple.fr" });
 else onAuthStateChanged(auth, (u) => entrer(u ? { uid: u.uid, email: u.email || u.displayName || "Connecté" } : null));
 
-window.addEventListener("online", () => surDonnees(etat));
+window.addEventListener("online", () => { surDonnees(etat); planifierCopie(1000); });
 window.addEventListener("offline", () => surDonnees(etat));
 rendre();
 

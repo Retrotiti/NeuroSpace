@@ -193,3 +193,6 @@ h1 b { color: var(--red); font-weight: 600; }
 #boot.fin { opacity: 0; pointer-events: none; }
 #boot b { color: var(--red); }
 #boot i { color: var(--ok); font-style: normal; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.row button { flex: 1 1 130px; }
+.nuage { color: var(--red); border-color: var(--red-deep); }

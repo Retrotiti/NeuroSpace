@@ -9,7 +9,7 @@ import { creerCerveau } from "./brain";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.3 · cerveau";
+const VERSION = "v0.4 · terminal";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -27,7 +27,8 @@ type Feuille =
   | null
   | { type: "info"; id: string | null; importance: number; favori: boolean; supprimee: boolean }
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
-  | { type: "reglages" };
+  | { type: "reglages" }
+  | { type: "console" };
 
 let compte: { uid: string; email: string } | null = null;
 let authPret = false, connexionEnCours = false, erreurConnexion = "";
@@ -167,7 +168,8 @@ function rendre() {
       <div class="ligne">
         <h1>Neuro<b>Space</b></h1>
         <span class="sync" title="${sy.texte}"><span class="dot ${sy.cls}"></span><span class="st">${sy.texte}</span></span>
-        <button class="vue" data-act="vue">${enCerveau ? "☰ Liste" : "◉ Cerveau"}</button>
+        <button class="rond" data-act="console" aria-label="Console de commandes">&gt;_</button>
+        <button class="rond" data-act="vue" aria-label="${enCerveau ? "Afficher la liste" : "Afficher le cerveau"}">${enCerveau ? "☰" : "◉"}</button>
         <button class="rond" data-act="reglages" aria-label="Réglages">⚙</button>
       </div>
       ${enCerveau ? "" : `<nav class="defile onglets" aria-label="Listes">
@@ -197,7 +199,9 @@ function rendre() {
           <button class="rond" data-act="deselect" aria-label="Fermer">✕</button>
         </div></section>`;
     }
+    const term = lireStyle() === "terminal";
     app.innerHTML = `${tete}
+      <p class="bandeau"><b>${term ? "Spatial memory mode" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} ${term ? "nodes" : "infos"} · ${nbLiens()} ${term ? "links" : "liens"}</span></p>
       ${etat.pret && !etat.infos.length ? `<p class="vide">${vide}</p>` : ""}
       <div class="outils">
         <button data-act="dim" aria-label="Basculer entre 2D et 3D">${troisD ? "3D" : "2D"}</button>
@@ -244,8 +248,8 @@ const segStyle = (st: Style) => `<div class="seg" role="group" aria-label="Style
 
 // ---------- Feuilles (écrans par-dessus) ----------
 function ouvrir(f: Exclude<Feuille, null>) {
+  if (!feuille) history.pushState({ feuille: 1 }, ""); // depuis la console, on remplace la feuille
   feuille = f;
-  history.pushState({ feuille: 1 }, "");
   rendreFeuille();
 }
 const fermer = () => { if (feuille) history.back(); }; // le retour Android ferme aussi la feuille
@@ -254,6 +258,7 @@ window.addEventListener("popstate", () => {
   if (feuille.type === "info" && !feuille.supprimee) enregistrerInfo(feuille);
   feuille = null;
   rendreFeuille();
+  rendre();
 });
 
 function rendreFeuille() {
@@ -264,6 +269,7 @@ function rendreFeuille() {
   const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
   if (feuille.type === "info") feuilleEl.innerHTML = tete(feuille.id ? "Info" : "Nouvelle info") + htmlInfo(feuille);
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
+  else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Neuro command") + htmlConsole(); defilerJournal(); return; }
   else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
   feuilleEl.scrollTop = 0;
 }
@@ -355,14 +361,127 @@ function htmlSujetEdition(f: Extract<Feuille, { type: "sujets" }>): string {
         <div class="ligne"><button class="danger plein" data-act="suppr-sujet">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
   </div>`;
 }
+// ---------- Graphe des liens et diagnostic ----------
+function graphe(): Map<string, Set<string>> {
+  const g = new Map<string, Set<string>>(etat.infos.map((i) => [i.id, new Set<string>()]));
+  for (const i of etat.infos) for (const l of i.liens) if (l !== i.id && g.has(l)) { g.get(i.id)!.add(l); g.get(l)!.add(i.id); }
+  return g;
+}
+const nbLiens = () => { let n = 0; for (const v of graphe().values()) n += v.size; return n / 2; };
+function sante() {
+  const g = graphe(), titres = new Map<string, number>();
+  for (const i of etat.infos) { const t = simple(i.titre.trim()); titres.set(t, (titres.get(t) || 0) + 1); }
+  return {
+    isolees: etat.infos.filter((i) => !g.get(i.id)!.size).length,
+    aOrganiser: etat.infos.filter(sansSujet).length,
+    doublons: etat.infos.filter((i) => titres.get(simple(i.titre.trim()))! > 1).length,
+    oubliees: etat.infos.filter((i) => i.consulteLe < Date.now() - 90 * 86400000).length,
+  };
+}
+
+// ---------- Console de commandes ----------
+const journal: string[] = [`<p>NEUROSPACE BIOS ${VERSION.split(" ")[0].toUpperCase()} — READY.</p><p>Tape <b>help</b> ou touche une commande.</p>`];
+const ecrire = (html: string, cls = "") => { journal.push(`<p class="${cls}">${html}</p>`); if (journal.length > 80) journal.shift(); };
+const boutonInfo = (i: Info) => `<button class="res" data-act="ouvrir" data-id="${i.id}">${esc(i.titre)}</button>`;
+function trouver(nom: string): Info | undefined {
+  const q = simple(nom.trim()); if (!q) return undefined;
+  const t = (i: Info) => simple(i.titre);
+  return etat.infos.find((i) => t(i) === q) || etat.infos.find((i) => t(i).startsWith(q)) || etat.infos.find((i) => t(i).includes(q));
+}
+const COMMANDES: [string, string][] = [
+  ["add <titre>", "Créer une connaissance"], ["search <texte>", "Rechercher"], ["focus <nom>", "Centrer et isoler un point"],
+  ["synapse <nom>", "Explorer le voisinage"], ["path <a> > <b>", "Calculer un chemin"], ["random", "Ouvrir une mémoire au hasard"],
+  ["health", "Diagnostic du cerveau"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["clear", "Effacer l'écran"],
+];
+function executer(brut: string) {
+  const cmd = brut.trim(); if (!cmd) return;
+  ecrire("&gt; " + esc(cmd), "inv");
+  const mot = cmd.split(/\s+/)[0].toLowerCase(), arg = cmd.slice(mot.length).trim();
+  const introuvable = () => ecrire("NODE NOT FOUND : aucune info ne correspond.", "err");
+  switch (mot) {
+    case "help": case "aide": COMMANDES.forEach(([c, d]) => ecrire(`<b>${esc(c)}</b> — ${d}`)); break;
+    case "clear": case "cls": journal.length = 0; break;
+    case "add": {
+      if (!arg) { ecrire("USAGE : add &lt;titre&gt;", "err"); break; }
+      const t = Date.now();
+      store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+      ecrire(`NODE CREATED : ${esc(arg)} (à organiser)`, "ok"); break;
+    }
+    case "search": case "find": {
+      const q = simple(arg), l = q ? etat.infos.filter((i) => simple(i.titre + " " + i.texte).includes(q)).slice(0, 15) : [];
+      ecrire(`${l.length} RESULT${l.length > 1 ? "S" : ""}${l.length === 15 ? "+" : ""}`, l.length ? "ok" : "err");
+      journal.push(l.map(boutonInfo).join("")); break;
+    }
+    case "focus": {
+      const i = trouver(arg); if (!i) { introuvable(); break; }
+      selection = i.id; liaison = false; vue = "cerveau"; noter("ns.vue", vue);
+      cerveau.viser(i.id); ecrire(`FOCUS : ${esc(i.titre)}`, "ok"); fermer(); break;
+    }
+    case "synapse": {
+      const i = trouver(arg); if (!i) { introuvable(); break; }
+      const v = voisins(i.id), s = sujetDe(i.sujetId);
+      ecrire(`${esc(i.titre)} — ${s ? "sujet " + esc(s.nom) : "à organiser"} — ${v.length} SYNAPSE${v.length > 1 ? "S" : ""}`, "ok");
+      journal.push(boutonInfo(i) + v.map(boutonInfo).join("")); break;
+    }
+    case "path": {
+      const [a, b] = arg.split(">").map((x) => trouver(x || ""));
+      if (!a || !b) { ecrire("USAGE : path &lt;a&gt; &gt; &lt;b&gt; (deux infos existantes)", "err"); break; }
+      const g = graphe(), avant = new Map<string, string>([[a.id, ""]]), file = [a.id];
+      while (file.length && !avant.has(b.id)) { const x = file.shift()!; for (const y of g.get(x) || []) if (!avant.has(y)) { avant.set(y, x); file.push(y); } }
+      if (!avant.has(b.id)) { ecrire("NO PATH : ces deux infos ne sont reliées par aucun chemin.", "err"); break; }
+      const chemin: Info[] = [];
+      for (let x = b.id; x; x = avant.get(x)!) chemin.unshift(etat.infos.find((i) => i.id === x)!);
+      ecrire(`PATH FOUND · ${chemin.length - 1} SAUT${chemin.length > 2 ? "S" : ""}`, "ok");
+      journal.push(chemin.map(boutonInfo).join("")); break;
+    }
+    case "random": {
+      if (!etat.infos.length) { ecrire("MEMORY EMPTY", "err"); break; }
+      const i = etat.infos[Math.floor(Math.random() * etat.infos.length)];
+      ecrire(`RANDOM ACCESS : ${esc(i.titre)}`, "ok"); journal.push(boutonInfo(i)); break;
+    }
+    case "health": case "stats": {
+      const h = sante();
+      ecrire(`NODES ${etat.infos.length} · LINKS ${nbLiens()} · SUJETS ${etat.sujets.length}`, "ok");
+      ecrire(`ISOLATED ${h.isolees} · UNORGANIZED ${h.aOrganiser} · POSSIBLE DUP. ${h.doublons} · FORGOTTEN ${h.oubliees}`); break;
+    }
+    case "2d": case "3d": troisD = mot === "3d"; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); ecrire(`VIEW MODE : ${mot.toUpperCase()}`, "ok"); break;
+    default: ecrire(`COMMAND NOT FOUND : ${esc(mot)}. Tape help.`, "err");
+  }
+}
+function htmlConsole(): string {
+  return `<div class="champs console">
+    <form id="f-cmd" class="invite"><span>&gt;</span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="command…" aria-label="Commande"></form>
+    <div id="journal" class="journal" aria-live="polite">${journal.join("")}</div>
+    <ul class="cmds">${COMMANDES.map(([c, d]) => `<li><button data-act="cmd" data-v="${c.split(" ")[0]}" data-arg="${c.includes("<") ? 1 : 0}"><code>${esc(c)}</code><span>${d}</span></button></li>`).join("")}</ul>
+  </div>`;
+}
+const defilerJournal = () => { const j = $("journal"); if (j) j.scrollTop = j.scrollHeight; };
+function lancerCommande(texte: string) {
+  executer(texte);
+  if (feuille?.type !== "console") return;
+  $("journal").innerHTML = journal.join(""); defilerJournal();
+  $<HTMLInputElement>("cmd").value = "";
+}
+document.addEventListener("submit", (e) => {
+  if ((e.target as HTMLElement).id !== "f-cmd") return;
+  e.preventDefault(); lancerCommande(val("cmd"));
+});
+
 function htmlReglages(): string {
-  const sy = synchro();
+  const sy = synchro(), h = sante();
   return `<div class="champs">
     <section class="panneau"><dl class="stat">
       <dt>Compte</dt><dd>${esc(compte?.email ?? "")}</dd>
       <dt>Mémoire</dt><dd><span class="dot ${sy.cls}"></span>${sy.texte}</dd>
       <dt>Infos</dt><dd>${etat.infos.length}</dd>
+      <dt>Liens</dt><dd>${nbLiens()}</dd>
       <dt>Sujets</dt><dd>${etat.sujets.length}</dd>
+    </dl></section>
+    <section class="panneau"><p class="titre">Brain health</p><dl class="stat large">
+      <dt>Infos isolées (sans lien)</dt><dd>${h.isolees}</dd>
+      <dt>À organiser</dt><dd>${h.aOrganiser}</dd>
+      <dt>Doublons possibles</dt><dd>${h.doublons}</dd>
+      <dt>Pas consultées depuis 90 jours</dt><dd>${h.oubliees}</dd>
     </dl></section>
     <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
     <button data-act="deconnexion">Se déconnecter</button>
@@ -381,6 +500,8 @@ function agir(act: string, el: HTMLElement) {
     case "deconnexion": fermer(); signOut(auth); break;
     case "style": poserStyle(v as Style); feuille ? rendreFeuille() : rendre(); break;
     case "reglages": ouvrir({ type: "reglages" }); break;
+    case "console": ouvrir({ type: "console" }); break;
+    case "cmd": if (el.dataset.arg === "1") { const c = $<HTMLInputElement>("cmd"); c.value = v + " "; c.focus(); } else lancerCommande(v); break;
     case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
     case "sujet": filtreSujet = filtreSujet === id && liste !== "organiser" ? null : id; if (liste === "organiser") liste = "toutes"; rendre(); break;
     case "favori": { const i = etat.infos.find((x) => x.id === id); if (i) store.majInfo(id, { favori: !i.favori }); break; }
@@ -478,3 +599,18 @@ else onAuthStateChanged(auth, (u) => entrer(u ? { uid: u.uid, email: u.email || 
 window.addEventListener("online", () => surDonnees(etat));
 window.addEventListener("offline", () => surDonnees(etat));
 rendre();
+
+// ---------- Séquence de démarrage façon vieux PC (style « ordinateur » seulement) ----------
+if (lireStyle() === "terminal" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const ecran = document.createElement("div"); ecran.id = "boot";
+  document.body.append(ecran);
+  const lignes = [
+    `<b>NEUROSPACE BIOS</b> ${VERSION.split(" ")[0]}`, "(C) 2026 RETROTITI SYSTEMS", "",
+    "CORTEX PREFRONTAL ........ <i>OK</i>", "MEMORY TEST 640K ......... <i>OK</i>",
+    `SYNC LINK ................ <i>${navigator.onLine ? "ONLINE" : "LOCAL"}</i>`, "LOADING KNOWLEDGE GRAPH ...", "", "&gt; READY_",
+  ];
+  let k = 0;
+  const finir = () => { clearInterval(tic); ecran.classList.add("fin"); setTimeout(() => ecran.remove(), 400); };
+  const tic = setInterval(() => { if (k < lignes.length) ecran.insertAdjacentHTML("beforeend", lignes[k++] + "\n"); else finir(); }, 130);
+  ecran.addEventListener("click", finir);
+}

@@ -103,6 +103,21 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     : 1;
 
   // ---------- Dessin ----------
+  // Une petite sphère en relief par couleur, dessinée une fois puis recopiée (rapide même avec des milliers de points).
+  const lutins = new Map<string, HTMLCanvasElement>();
+  function lutin(c: string) {
+    let s = lutins.get(c); if (s) return s;
+    s = document.createElement("canvas"); s.width = s.height = 64;
+    const g = s.getContext("2d")!, hex = /^#[0-9a-f]{6}$/i.test(c) ? c : "#e0322b";
+    let d = g.createRadialGradient(32, 32, 11, 32, 32, 32); d.addColorStop(0, hex + "3c"); d.addColorStop(1, hex + "00");
+    g.fillStyle = d; g.fillRect(0, 0, 64, 64); // halo
+    g.fillStyle = hex; g.beginPath(); g.arc(32, 32, 13, 0, 6.2832); g.fill();
+    d = g.createRadialGradient(32, 32, 5, 32, 32, 13); d.addColorStop(0, "rgba(0,0,0,0)"); d.addColorStop(1, "rgba(0,0,0,.55)");
+    g.fillStyle = d; g.beginPath(); g.arc(32, 32, 13, 0, 6.2832); g.fill(); // ombre du bord
+    d = g.createRadialGradient(27, 26, 0, 27, 26, 9); d.addColorStop(0, "rgba(255,255,255,.9)"); d.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = d; g.beginPath(); g.arc(32, 32, 13, 0, 6.2832); g.fill(); // reflet
+    lutins.set(c, s); return s;
+  }
   function taille() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     w = canvas.clientWidth; h = canvas.clientHeight;
@@ -146,11 +161,11 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
 
     noeuds.sort((x, y) => y.sz - x.sz); // les plus lointains d'abord
     for (const n of noeuds) {
-      const a = vis(n), rr = rayon(n);
+      const rr = rayon(n), a = vis(n) * Math.max(0.35, 1 - (m * Math.max(0, n.sz)) / (r3 * 1.5)); // les points lointains s'estompent
       ctx.fillStyle = ctx.strokeStyle = n.c;
       if (n.info) {
-        if (rr > 2.5) { ctx.globalAlpha = a * 0.16; rond(n.sx, n.sy, rr * 2.4); ctx.fill(); }
-        ctx.globalAlpha = a; rond(n.sx, n.sy, rr); ctx.fill();
+        const t = rr * 4.92;
+        ctx.globalAlpha = a; ctx.drawImage(lutin(n.c), n.sx - t / 2, n.sy - t / 2, t, t);
         if (n.fav && rr > 3) { ctx.globalAlpha = a * 0.8; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; rond(n.sx, n.sy, rr + 3); ctx.stroke(); }
       } else {
         ctx.globalAlpha = a; ctx.lineWidth = 2; rond(n.sx, n.sy, rr); ctx.stroke();
@@ -227,6 +242,10 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     selection,
     filtre(f: Set<string> | null) { filtre = f; },
     mode(troisD: boolean) { cible = troisD ? 1 : 0; dernierGeste = performance.now(); },
+    viser(id: string) { // centre la vue sur un point
+      const n = noeuds.find((x) => x.id === id); if (!n) return;
+      ox = n.a[0]; oy = n.a[1]; zoomU = cible > 0.5 ? 1.5 : 2.4; dernierGeste = performance.now();
+    },
     recentrer() { ox = oy = 0; zoomU = 1; yaw = 0.5; pitch = 0.25; dernierGeste = performance.now(); },
     activer(oui: boolean) {
       if (oui === actif) return;

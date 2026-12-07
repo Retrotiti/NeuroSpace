@@ -9,7 +9,7 @@ import { creerCerveau } from "./brain";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.4 · terminal";
+const VERSION = "v0.5 · français";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -201,7 +201,7 @@ function rendre() {
     }
     const term = lireStyle() === "terminal";
     app.innerHTML = `${tete}
-      <p class="bandeau"><b>${term ? "Spatial memory mode" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} ${term ? "nodes" : "infos"} · ${nbLiens()} ${term ? "links" : "liens"}</span></p>
+      <p class="bandeau"><b>${term ? "Mode mémoire spatiale" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} info${etat.infos.length > 1 ? "s" : ""} · ${nbLiens()} lien${nbLiens() > 1 ? "s" : ""}</span></p>
       ${etat.pret && !etat.infos.length ? `<p class="vide">${vide}</p>` : ""}
       <div class="outils">
         <button data-act="dim" aria-label="Basculer entre 2D et 3D">${troisD ? "3D" : "2D"}</button>
@@ -233,7 +233,7 @@ function rendre() {
 function rendreConnexion() {
   const st = lireStyle();
   app.innerHTML = `
-    <header class="marque"><h1>Neuro<b>Space</b></h1><p>Personal knowledge system</p></header>
+    <header class="marque"><h1>Neuro<b>Space</b></h1><p>Système de connaissances personnel</p></header>
     <section class="panneau">
       <p class="titre">Connexion</p>
       <button class="primaire" data-act="connexion" ${connexionEnCours ? "disabled" : ""}>${connexionEnCours ? "Connexion…" : "Se connecter avec Google"}</button>
@@ -269,7 +269,7 @@ function rendreFeuille() {
   const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
   if (feuille.type === "info") feuilleEl.innerHTML = tete(feuille.id ? "Info" : "Nouvelle info") + htmlInfo(feuille);
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
-  else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Neuro command") + htmlConsole(); defilerJournal(); return; }
+  else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Console neuronale") + htmlConsole(); defilerJournal(); return; }
   else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
   feuilleEl.scrollTop = 0;
 }
@@ -380,7 +380,7 @@ function sante() {
 }
 
 // ---------- Console de commandes ----------
-const journal: string[] = [`<p>NEUROSPACE BIOS ${VERSION.split(" ")[0].toUpperCase()} — READY.</p><p>Tape <b>help</b> ou touche une commande.</p>`];
+const journal: string[] = [`<p>NEUROSPACE BIOS ${VERSION.split(" ")[0].toUpperCase()} — PRÊT.</p><p>Tape <b>aide</b> ou touche une commande.</p>`];
 const ecrire = (html: string, cls = "") => { journal.push(`<p class="${cls}">${html}</p>`); if (journal.length > 80) journal.shift(); };
 const boutonInfo = (i: Info) => `<button class="res" data-act="ouvrir" data-id="${i.id}">${esc(i.titre)}</button>`;
 function trouver(nom: string): Info | undefined {
@@ -389,33 +389,33 @@ function trouver(nom: string): Info | undefined {
   return etat.infos.find((i) => t(i) === q) || etat.infos.find((i) => t(i).startsWith(q)) || etat.infos.find((i) => t(i).includes(q));
 }
 const COMMANDES: [string, string][] = [
-  ["add <titre>", "Créer une connaissance"], ["search <texte>", "Rechercher"], ["focus <nom>", "Centrer et isoler un point"],
-  ["synapse <nom>", "Explorer le voisinage"], ["path <a> > <b>", "Calculer un chemin"], ["random", "Ouvrir une mémoire au hasard"],
-  ["health", "Diagnostic du cerveau"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["clear", "Effacer l'écran"],
+  ["ajouter <titre>", "Créer une connaissance"], ["chercher <texte>", "Rechercher"], ["viser <nom>", "Centrer et isoler un point"],
+  ["synapse <nom>", "Explorer le voisinage"], ["chemin <a> > <b>", "Calculer un chemin"], ["hasard", "Ouvrir une mémoire au hasard"],
+  ["sante", "Diagnostic du cerveau"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["effacer", "Effacer l'écran"],
 ];
 function executer(brut: string) {
   const cmd = brut.trim(); if (!cmd) return;
   ecrire("&gt; " + esc(cmd), "inv");
-  const mot = cmd.split(/\s+/)[0].toLowerCase(), arg = cmd.slice(mot.length).trim();
-  const introuvable = () => ecrire("NODE NOT FOUND : aucune info ne correspond.", "err");
+  const mot = simple(cmd.split(/\s+/)[0]), arg = cmd.slice(mot.length).trim();
+  const introuvable = () => ecrire("INFO INTROUVABLE : aucune info ne correspond.", "err");
   switch (mot) {
-    case "help": case "aide": COMMANDES.forEach(([c, d]) => ecrire(`<b>${esc(c)}</b> — ${d}`)); break;
-    case "clear": case "cls": journal.length = 0; break;
-    case "add": {
-      if (!arg) { ecrire("USAGE : add &lt;titre&gt;", "err"); break; }
+    case "aide": case "help": COMMANDES.forEach(([c, d]) => ecrire(`<b>${esc(c)}</b> — ${d}`)); break;
+    case "effacer": case "clear": case "cls": journal.length = 0; break;
+    case "ajouter": case "add": {
+      if (!arg) { ecrire("USAGE : ajouter &lt;titre&gt;", "err"); break; }
       const t = Date.now();
       store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
-      ecrire(`NODE CREATED : ${esc(arg)} (à organiser)`, "ok"); break;
+      ecrire(`INFO CRÉÉE : ${esc(arg)} (à organiser)`, "ok"); break;
     }
-    case "search": case "find": {
+    case "chercher": case "search": case "find": {
       const q = simple(arg), l = q ? etat.infos.filter((i) => simple(i.titre + " " + i.texte).includes(q)).slice(0, 15) : [];
-      ecrire(`${l.length} RESULT${l.length > 1 ? "S" : ""}${l.length === 15 ? "+" : ""}`, l.length ? "ok" : "err");
+      ecrire(`${l.length} RÉSULTAT${l.length > 1 ? "S" : ""}${l.length === 15 ? " OU PLUS" : ""}`, l.length ? "ok" : "err");
       journal.push(l.map(boutonInfo).join("")); break;
     }
-    case "focus": {
+    case "viser": case "focus": {
       const i = trouver(arg); if (!i) { introuvable(); break; }
       selection = i.id; liaison = false; vue = "cerveau"; noter("ns.vue", vue);
-      cerveau.viser(i.id); ecrire(`FOCUS : ${esc(i.titre)}`, "ok"); fermer(); break;
+      cerveau.viser(i.id); ecrire(`CIBLE : ${esc(i.titre)}`, "ok"); fermer(); break;
     }
     case "synapse": {
       const i = trouver(arg); if (!i) { introuvable(); break; }
@@ -423,34 +423,34 @@ function executer(brut: string) {
       ecrire(`${esc(i.titre)} — ${s ? "sujet " + esc(s.nom) : "à organiser"} — ${v.length} SYNAPSE${v.length > 1 ? "S" : ""}`, "ok");
       journal.push(boutonInfo(i) + v.map(boutonInfo).join("")); break;
     }
-    case "path": {
+    case "chemin": case "path": {
       const [a, b] = arg.split(">").map((x) => trouver(x || ""));
-      if (!a || !b) { ecrire("USAGE : path &lt;a&gt; &gt; &lt;b&gt; (deux infos existantes)", "err"); break; }
+      if (!a || !b) { ecrire("USAGE : chemin &lt;a&gt; &gt; &lt;b&gt; (deux infos existantes)", "err"); break; }
       const g = graphe(), avant = new Map<string, string>([[a.id, ""]]), file = [a.id];
       while (file.length && !avant.has(b.id)) { const x = file.shift()!; for (const y of g.get(x) || []) if (!avant.has(y)) { avant.set(y, x); file.push(y); } }
-      if (!avant.has(b.id)) { ecrire("NO PATH : ces deux infos ne sont reliées par aucun chemin.", "err"); break; }
+      if (!avant.has(b.id)) { ecrire("AUCUN CHEMIN : ces deux infos ne sont reliées par aucun chemin.", "err"); break; }
       const chemin: Info[] = [];
       for (let x = b.id; x; x = avant.get(x)!) chemin.unshift(etat.infos.find((i) => i.id === x)!);
-      ecrire(`PATH FOUND · ${chemin.length - 1} SAUT${chemin.length > 2 ? "S" : ""}`, "ok");
+      ecrire(`CHEMIN TROUVÉ · ${chemin.length - 1} SAUT${chemin.length > 2 ? "S" : ""}`, "ok");
       journal.push(chemin.map(boutonInfo).join("")); break;
     }
-    case "random": {
-      if (!etat.infos.length) { ecrire("MEMORY EMPTY", "err"); break; }
+    case "hasard": case "random": {
+      if (!etat.infos.length) { ecrire("MÉMOIRE VIDE", "err"); break; }
       const i = etat.infos[Math.floor(Math.random() * etat.infos.length)];
-      ecrire(`RANDOM ACCESS : ${esc(i.titre)}`, "ok"); journal.push(boutonInfo(i)); break;
+      ecrire(`ACCÈS ALÉATOIRE : ${esc(i.titre)}`, "ok"); journal.push(boutonInfo(i)); break;
     }
-    case "health": case "stats": {
+    case "sante": case "health": case "stats": {
       const h = sante();
-      ecrire(`NODES ${etat.infos.length} · LINKS ${nbLiens()} · SUJETS ${etat.sujets.length}`, "ok");
-      ecrire(`ISOLATED ${h.isolees} · UNORGANIZED ${h.aOrganiser} · POSSIBLE DUP. ${h.doublons} · FORGOTTEN ${h.oubliees}`); break;
+      ecrire(`INFOS ${etat.infos.length} · LIENS ${nbLiens()} · SUJETS ${etat.sujets.length}`, "ok");
+      ecrire(`ISOLÉES ${h.isolees} · À ORGANISER ${h.aOrganiser} · DOUBLONS POSSIBLES ${h.doublons} · OUBLIÉES ${h.oubliees}`); break;
     }
-    case "2d": case "3d": troisD = mot === "3d"; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); ecrire(`VIEW MODE : ${mot.toUpperCase()}`, "ok"); break;
-    default: ecrire(`COMMAND NOT FOUND : ${esc(mot)}. Tape help.`, "err");
+    case "2d": case "3d": troisD = mot === "3d"; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); ecrire(`VUE : ${mot.toUpperCase()}`, "ok"); break;
+    default: ecrire(`COMMANDE INCONNUE : ${esc(mot)}. Tape aide.`, "err");
   }
 }
 function htmlConsole(): string {
   return `<div class="champs console">
-    <form id="f-cmd" class="invite"><span>&gt;</span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="command…" aria-label="Commande"></form>
+    <form id="f-cmd" class="invite"><span>&gt;</span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="commande…" aria-label="Commande"></form>
     <div id="journal" class="journal" aria-live="polite">${journal.join("")}</div>
     <ul class="cmds">${COMMANDES.map(([c, d]) => `<li><button data-act="cmd" data-v="${c.split(" ")[0]}" data-arg="${c.includes("<") ? 1 : 0}"><code>${esc(c)}</code><span>${d}</span></button></li>`).join("")}</ul>
   </div>`;
@@ -477,7 +477,7 @@ function htmlReglages(): string {
       <dt>Liens</dt><dd>${nbLiens()}</dd>
       <dt>Sujets</dt><dd>${etat.sujets.length}</dd>
     </dl></section>
-    <section class="panneau"><p class="titre">Brain health</p><dl class="stat large">
+    <section class="panneau"><p class="titre">Santé du cerveau</p><dl class="stat large">
       <dt>Infos isolées (sans lien)</dt><dd>${h.isolees}</dd>
       <dt>À organiser</dt><dd>${h.aOrganiser}</dd>
       <dt>Doublons possibles</dt><dd>${h.doublons}</dd>
@@ -605,9 +605,9 @@ if (lireStyle() === "terminal" && !matchMedia("(prefers-reduced-motion: reduce)"
   const ecran = document.createElement("div"); ecran.id = "boot";
   document.body.append(ecran);
   const lignes = [
-    `<b>NEUROSPACE BIOS</b> ${VERSION.split(" ")[0]}`, "(C) 2026 RETROTITI SYSTEMS", "",
-    "CORTEX PREFRONTAL ........ <i>OK</i>", "MEMORY TEST 640K ......... <i>OK</i>",
-    `SYNC LINK ................ <i>${navigator.onLine ? "ONLINE" : "LOCAL"}</i>`, "LOADING KNOWLEDGE GRAPH ...", "", "&gt; READY_",
+    `<b>NEUROSPACE BIOS</b> ${VERSION.split(" ")[0]}`, "(C) 2026 SYSTÈMES RETROTITI", "",
+    "CORTEX PRÉFRONTAL ........ <i>OK</i>", "TEST MÉMOIRE 640K ........ <i>OK</i>",
+    `LIAISON SYNCHRO .......... <i>${navigator.onLine ? "EN LIGNE" : "LOCALE"}</i>`, "CHARGEMENT DU GRAPHE ...", "", "&gt; PRÊT_",
   ];
   let k = 0;
   const finir = () => { clearInterval(tic); ecran.classList.add("fin"); setTimeout(() => ecran.remove(), 400); };

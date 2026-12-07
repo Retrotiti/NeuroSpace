@@ -1,135 +1,380 @@
 import "./style.css";
 import { registerSW } from "virtual:pwa-register";
-import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut, type User } from "firebase/auth";
-import { doc, setDoc, serverTimestamp } from "firebase/firestore";
-import { auth, db, googleProvider } from "./firebase";
-import { startBackground } from "./background";
+import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut } from "firebase/auth";
+import { auth, googleProvider } from "./firebase";
+import * as store from "./store";
+import type { Etat, Info, Sujet } from "./store";
+import { fond } from "./background";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.1 · étape 1";
-const app = document.getElementById("app")!;
+const VERSION = "v0.2 · étape 2";
+const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
+const arrierePlan = fond($<HTMLCanvasElement>("bg"));
 
-// ---- Style (classique / ordinateur), mémorisé sur l'appareil ----
+// ---------- Style (ordinateur / classique), mémorisé sur l'appareil ----------
 type Style = "terminal" | "classic";
-const getStyle = (): Style => {
-  try { return (localStorage.getItem("ns.style") as Style) || "terminal"; } catch { return "terminal"; }
-};
-const setStyle = (s: Style) => {
-  document.documentElement.dataset.style = s;
-  try { localStorage.setItem("ns.style", s); } catch { /* stockage indisponible */ }
-};
-setStyle(getStyle());
+const lireStyle = (): Style => { try { return (localStorage.getItem("ns.style") as Style) || "terminal"; } catch { return "terminal"; } };
+const poserStyle = (s: Style) => { document.documentElement.dataset.style = s; try { localStorage.setItem("ns.style", s); } catch { /* indisponible */ } };
+poserStyle(lireStyle());
 
-// ---- État ----
-let user: User | null = null;
-let busy = false;
-let error = "";
-let sync: "idle" | "ok" | "rules" | "offline" | "error" = "idle";
+// ---------- État de l'écran ----------
+type Liste = "toutes" | "recentes" | "favoris" | "organiser";
+type Feuille =
+  | null
+  | { type: "info"; id: string | null; importance: number; favori: boolean; supprimee: boolean }
+  | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
+  | { type: "reglages" };
+
+let compte: { uid: string; email: string } | null = null;
+let authPret = false, connexionEnCours = false, erreurConnexion = "";
+let etat: Etat = store.vide();
+let liste: Liste = "toutes";
+let filtreSujet: string | null = null;
+let feuille: Feuille = null;
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]!));
+const val = (id: string) => ($<HTMLInputElement>(id)?.value ?? "");
 
-const errText = (code: string): string => {
-  const map: Record<string, string> = {
-    "auth/popup-closed-by-user": "Connexion annulée.",
-    "auth/cancelled-popup-request": "Connexion annulée.",
-    "auth/unauthorized-domain": "Domaine non autorisé : ajoute retrotiti.github.io dans Firebase › Authentication › Paramètres › Domaines autorisés.",
-    "auth/operation-not-allowed": "La connexion Google n'est pas activée dans Firebase.",
-    "auth/network-request-failed": "Pas de réseau. Réessaie une fois connecté.",
+let minuterie = 0;
+function toast(texte: string) {
+  toastEl.textContent = texte;
+  toastEl.classList.add("vu");
+  clearTimeout(minuterie);
+  minuterie = window.setTimeout(() => toastEl.classList.remove("vu"), 2200);
+}
+
+// ---------- Sujets : arbre et descendants ----------
+function arbre(): { s: Sujet; niv: number }[] {
+  const ids = new Set(etat.sujets.map((s) => s.id));
+  const enfants = new Map<string | null, Sujet[]>();
+  for (const s of etat.sujets) {
+    const p = s.parentId && s.parentId !== s.id && ids.has(s.parentId) ? s.parentId : null;
+    if (!enfants.has(p)) enfants.set(p, []);
+    enfants.get(p)!.push(s);
+  }
+  const sortie: { s: Sujet; niv: number }[] = [], vus = new Set<string>();
+  const visiter = (p: string | null, niv: number) => {
+    for (const s of (enfants.get(p) || []).sort((a, b) => a.nom.localeCompare(b.nom, "fr"))) {
+      if (vus.has(s.id)) continue;
+      vus.add(s.id); sortie.push({ s, niv }); visiter(s.id, niv + 1);
+    }
   };
-  return map[code] || `Erreur (${code}).`;
-};
+  visiter(null, 0);
+  for (const s of etat.sujets) if (!vus.has(s.id)) sortie.push({ s, niv: 0 }); // boucle éventuelle
+  return sortie;
+}
+function descendants(id: string): Set<string> {
+  const r = new Set([id]);
+  for (let ajout = true; ajout; ) {
+    ajout = false;
+    for (const s of etat.sujets) if (s.parentId && r.has(s.parentId) && !r.has(s.id)) { r.add(s.id); ajout = true; }
+  }
+  return r;
+}
+const sujetDe = (id: string | null) => (id ? etat.sujets.find((s) => s.id === id) : undefined);
+const sansSujet = (i: Info) => !sujetDe(i.sujetId);
 
-async function login() {
-  busy = true; error = ""; render();
+function creerSujet(nom: string, parentId: string | null, couleur?: string): string {
+  const existe = etat.sujets.find((s) => s.nom.toLowerCase() === nom.toLowerCase());
+  if (existe) return existe.id;
+  const id = store.nouvelId("sujets");
+  store.ecrireSujet({ id, nom, couleur: couleur || PALETTE[etat.sujets.length % PALETTE.length], parentId, creeLe: Date.now() });
+  return id;
+}
+
+// ---------- Listes ----------
+function visibles(): Info[] {
+  let l = etat.infos;
+  if (liste === "favoris") l = l.filter((i) => i.favori);
+  if (liste === "organiser") l = l.filter(sansSujet);
+  else if (filtreSujet) { const ids = descendants(filtreSujet); l = l.filter((i) => i.sujetId && ids.has(i.sujetId)); }
+  if (liste === "recentes") return [...l].sort((a, b) => b.consulteLe - a.consulteLe).slice(0, 30);
+  return [...l].sort((a, b) => b.modifieLe - a.modifieLe);
+}
+const jour = (t: number) => {
+  const d = new Date(t), n = new Date();
+  if (d.toDateString() === n.toDateString()) return "aujourd'hui";
+  return d.toLocaleDateString("fr-FR", { day: "numeric", month: "short", ...(d.getFullYear() !== n.getFullYear() ? { year: "numeric" } : {}) });
+};
+const points = (n: number) => `<span class="imp" aria-label="Importance ${n} sur 5">${"<i class='p'></i>".repeat(n)}${"<i></i>".repeat(5 - n)}</span>`;
+
+function synchro(): { cls: string; texte: string } {
+  if (etat.erreur) return { cls: "warn", texte: etat.erreur === "permission-denied" ? "Accès refusé (règles)" : "Erreur de synchro" };
+  if (!navigator.onLine) return { cls: "", texte: etat.enAttente ? "Hors ligne · en attente" : "Hors ligne" };
+  if (etat.enAttente) return { cls: "bleu", texte: "Synchro en cours" };
+  return { cls: "ok", texte: "Synchronisé" };
+}
+
+// ---------- Écran principal ----------
+function rendre() {
+  arrierePlan.activer(!compte);
+  if (!authPret) { app.innerHTML = `<p class="vide">Chargement…</p>`; return; }
+  if (!compte) { rendreConnexion(); return; }
+  const sy = synchro();
+  const nb = { toutes: etat.infos.length, favoris: etat.infos.filter((i) => i.favori).length, organiser: etat.infos.filter(sansSujet).length };
+  const onglet = (v: Liste, nom: string, n?: number) =>
+    `<button data-act="liste" data-v="${v}" aria-pressed="${liste === v}">${nom}${n === undefined ? "" : ` <span>${n}</span>`}</button>`;
+  const l = visibles();
+  const videTexte = !etat.pret ? "Chargement…"
+    : etat.infos.length === 0 ? "Ton cerveau est vide pour l'instant.<br>Appuie sur + pour noter ta première info."
+    : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
+    : "Aucune info ici.";
+  app.innerHTML = `
+    <header class="haut">
+      <div class="ligne">
+        <h1>Neuro<b>Space</b></h1>
+        <span class="sync"><span class="dot ${sy.cls}"></span>${sy.texte}</span>
+        <button class="rond" data-act="reglages" aria-label="Réglages">⚙</button>
+      </div>
+      <nav class="defile onglets" aria-label="Listes">
+        ${onglet("toutes", "Toutes", nb.toutes)}${onglet("recentes", "Récentes")}${onglet("favoris", "Favoris", nb.favoris)}${onglet("organiser", "À organiser", nb.organiser)}
+      </nav>
+      <div class="defile puces" aria-label="Sujets">
+        ${arbre().map(({ s, niv }) => `<button data-act="sujet" data-id="${s.id}" aria-pressed="${filtreSujet === s.id && liste !== "organiser"}" style="--c:${esc(s.couleur)}"><i></i>${niv ? "› " : ""}${esc(s.nom)}</button>`).join("")}
+        <button data-act="sujets" class="gerer">${etat.sujets.length ? "Gérer" : "+ Créer un sujet"}</button>
+      </div>
+    </header>
+    ${l.length ? `<ul class="infos">${l.map((i) => {
+      const s = sujetDe(i.sujetId);
+      return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
+        <button class="corps" data-act="ouvrir" data-id="${i.id}">
+          <span class="t">${esc(i.titre)}</span>
+          ${i.texte ? `<span class="x">${esc(i.texte.slice(0, 160))}</span>` : ""}
+          <span class="m">${s ? esc(s.nom) : "À organiser"} ${points(i.importance)} ${jour(liste === "recentes" ? i.consulteLe : i.modifieLe)}</span>
+        </button>
+        <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
+      </li>`;
+    }).join("")}</ul>` : `<p class="vide">${videTexte}</p>`}
+    <button class="fab" data-act="nouvelle" aria-label="Nouvelle info">+</button>`;
+}
+
+function rendreConnexion() {
+  const st = lireStyle();
+  app.innerHTML = `
+    <header class="marque"><h1>Neuro<b>Space</b></h1><p>Personal knowledge system</p></header>
+    <section class="panneau">
+      <p class="titre">Connexion</p>
+      <button class="primaire" data-act="connexion" ${connexionEnCours ? "disabled" : ""}>${connexionEnCours ? "Connexion…" : "Se connecter avec Google"}</button>
+      ${erreurConnexion ? `<p class="msg err">${esc(erreurConnexion)}</p>` : ""}
+    </section>
+    <section class="panneau"><p class="titre">Style</p>${segStyle(st)}</section>
+    <p class="pied">${VERSION}</p>`;
+}
+const segStyle = (st: Style) => `<div class="seg" role="group" aria-label="Style d'affichage">
+  <button data-act="style" data-v="terminal" aria-pressed="${st === "terminal"}">Ordinateur</button>
+  <button data-act="style" data-v="classic" aria-pressed="${st === "classic"}">Classique</button></div>`;
+
+// ---------- Feuilles (écrans par-dessus) ----------
+function ouvrir(f: Exclude<Feuille, null>) {
+  feuille = f;
+  history.pushState({ feuille: 1 }, "");
+  rendreFeuille();
+}
+const fermer = () => { if (feuille) history.back(); }; // le retour Android ferme aussi la feuille
+window.addEventListener("popstate", () => {
+  if (!feuille) return;
+  if (feuille.type === "info" && !feuille.supprimee) enregistrerInfo(feuille);
+  feuille = null;
+  rendreFeuille();
+});
+
+function rendreFeuille() {
+  feuilleEl.hidden = !feuille;
+  document.body.classList.toggle("fige", !!feuille);
+  if (!feuille) { feuilleEl.innerHTML = ""; return; }
+  const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
+  if (feuille.type === "info") feuilleEl.innerHTML = tete(feuille.id ? "Info" : "Nouvelle info") + htmlInfo(feuille);
+  else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
+  else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
+  feuilleEl.scrollTop = 0;
+}
+
+function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
+  const o = f.id ? etat.infos.find((i) => i.id === f.id) : undefined;
+  const sujetChoisi = o ? (sujetDe(o.sujetId)?.id ?? "") : (filtreSujet ?? "");
+  return `<div class="champs">
+    <label>Titre<input id="f-titre" maxlength="200" autocomplete="off" enterkeyhint="next" value="${esc(o?.titre ?? "")}" placeholder="Ce que tu veux retenir"></label>
+    <label>Texte<textarea id="f-texte" rows="7" placeholder="Détails (facultatif)">${esc(o?.texte ?? "")}</textarea></label>
+    <label>Sujet<select id="f-sujet">
+      <option value="">À organiser (aucun sujet)</option>
+      ${arbre().map(({ s, niv }) => `<option value="${s.id}" ${s.id === sujetChoisi ? "selected" : ""}>${"— ".repeat(niv)}${esc(s.nom)}</option>`).join("")}
+      <option value="__nouveau">+ Nouveau sujet…</option>
+    </select></label>
+    <input id="f-nouveau" hidden maxlength="40" placeholder="Nom du nouveau sujet" aria-label="Nom du nouveau sujet">
+    <div class="etiquette">Importance
+      <div class="seg cinq" role="group" aria-label="Importance">${[1, 2, 3, 4, 5].map((n) => `<button data-act="importance" data-v="${n}" aria-pressed="${n === f.importance}">${n}</button>`).join("")}</div>
+    </div>
+    <button class="bascule" data-act="ed-favori" aria-pressed="${f.favori}">★ Favori</button>
+    <button class="primaire" data-act="fermer">Enregistrer</button>
+    ${o ? `<p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
+      <button class="danger" data-act="demander-suppr">Supprimer cette info</button>
+      <div class="confirme" id="confirme" hidden><p>Supprimer définitivement cette info ?</p>
+        <div class="ligne"><button class="danger plein" data-act="suppr-info">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
+  </div>`;
+}
+
+// Enregistre à la fermeture : rien à faire de plus pour l'utilisateur.
+function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
+  const titreSaisi = val("f-titre").trim(), texte = val("f-texte").trim(), t = Date.now();
+  const o = f.id ? etat.infos.find((i) => i.id === f.id) : undefined;
+  let sujetId: string | null = val("f-sujet") || null;
+  if (sujetId === "__nouveau") { const nom = val("f-nouveau").trim(); sujetId = nom ? creerSujet(nom, null) : (o?.sujetId ?? null); }
+  if (!f.id) {
+    const titre = titreSaisi || texte.split("\n")[0].slice(0, 80);
+    if (!titre) return; // rien de saisi
+    store.ecrireInfo({ id: store.nouvelId("infos"), titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+    toast("Info enregistrée");
+  } else if (o) {
+    const titre = titreSaisi || o.titre;
+    if (titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori) {
+      store.majInfo(o.id, { titre, texte, sujetId, importance: f.importance, favori: f.favori, modifieLe: t });
+      toast("Modifications enregistrées");
+    }
+  }
+}
+
+function htmlSujets(): string {
+  const a = arbre();
+  return `<div class="champs">
+    ${a.length ? `<ul class="sujets">${a.map(({ s, niv }) => {
+      const n = etat.infos.filter((i) => i.sujetId === s.id).length;
+      return `<li><button data-act="suj-editer" data-id="${s.id}" style="--c:${esc(s.couleur)};padding-left:${12 + niv * 22}px"><i></i><span>${esc(s.nom)}</span><em>${n} info${n > 1 ? "s" : ""}</em></button></li>`;
+    }).join("")}</ul>` : `<p class="msg">Aucun sujet pour l'instant. Crée-les au fil de l'eau : voiture, science, perso, boulot…</p>`}
+    <button class="primaire" data-act="suj-nouveau">+ Nouveau sujet</button>
+  </div>`;
+}
+function htmlSujetEdition(f: Extract<Feuille, { type: "sujets" }>): string {
+  const s = f.edition !== "nouveau" ? sujetDe(f.edition) : undefined;
+  const interdits = s ? descendants(s.id) : new Set<string>();
+  return `<div class="champs">
+    <label>Nom<input id="s-nom" maxlength="40" autocomplete="off" value="${esc(s?.nom ?? "")}" placeholder="Ex. : Voiture"></label>
+    <div class="etiquette">Couleur
+      <div class="couleurs" role="group" aria-label="Couleur">${PALETTE.map((c) => `<button data-act="couleur" data-v="${c}" aria-pressed="${c === f.couleur}" aria-label="Couleur ${c}" style="--c:${c}"></button>`).join("")}</div>
+    </div>
+    <label>Rangé dans<select id="s-parent">
+      <option value="">Aucun (sujet principal)</option>
+      ${arbre().filter(({ s: x }) => !interdits.has(x.id)).map(({ s: x, niv }) => `<option value="${x.id}" ${s?.parentId === x.id ? "selected" : ""}>${"— ".repeat(niv)}${esc(x.nom)}</option>`).join("")}
+    </select></label>
+    <button class="primaire" data-act="suj-enregistrer">Enregistrer</button>
+    <button data-act="suj-liste">Annuler</button>
+    ${s ? `<button class="danger" data-act="demander-suppr">Supprimer ce sujet</button>
+      <div class="confirme" id="confirme" hidden><p>Supprimer « ${esc(s.nom)} » ? Ses infos ne sont pas supprimées : elles iront dans « À organiser ».</p>
+        <div class="ligne"><button class="danger plein" data-act="suppr-sujet">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
+  </div>`;
+}
+function htmlReglages(): string {
+  const sy = synchro();
+  return `<div class="champs">
+    <section class="panneau"><dl class="stat">
+      <dt>Compte</dt><dd>${esc(compte?.email ?? "")}</dd>
+      <dt>Mémoire</dt><dd><span class="dot ${sy.cls}"></span>${sy.texte}</dd>
+      <dt>Infos</dt><dd>${etat.infos.length}</dd>
+      <dt>Sujets</dt><dd>${etat.sujets.length}</dd>
+    </dl></section>
+    <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
+    <button data-act="deconnexion">Se déconnecter</button>
+    <p class="pied">${VERSION}</p>
+  </div>`;
+}
+
+// ---------- Actions ----------
+const presser = (act: string, v: string) =>
+  feuilleEl.querySelectorAll<HTMLElement>(`[data-act="${act}"]`).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === v)));
+
+function agir(act: string, el: HTMLElement) {
+  const id = el.dataset.id ?? "", v = el.dataset.v ?? "";
+  switch (act) {
+    case "connexion": connexion(); break;
+    case "deconnexion": fermer(); signOut(auth); break;
+    case "style": poserStyle(v as Style); feuille ? rendreFeuille() : rendre(); break;
+    case "reglages": ouvrir({ type: "reglages" }); break;
+    case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
+    case "sujet": filtreSujet = filtreSujet === id && liste !== "organiser" ? null : id; if (liste === "organiser") liste = "toutes"; rendre(); break;
+    case "favori": { const i = etat.infos.find((x) => x.id === id); if (i) store.majInfo(id, { favori: !i.favori }); break; }
+    case "nouvelle": ouvrir({ type: "info", id: null, importance: 3, favori: false, supprimee: false }); $("f-titre")?.focus(); break;
+    case "ouvrir": {
+      const i = etat.infos.find((x) => x.id === id); if (!i) break;
+      ouvrir({ type: "info", id, importance: i.importance, favori: i.favori, supprimee: false });
+      store.majInfo(id, { consulteLe: Date.now() });
+      break;
+    }
+    case "fermer": fermer(); break;
+    case "importance": if (feuille?.type === "info") { feuille.importance = Number(v); presser("importance", v); } break;
+    case "ed-favori": if (feuille?.type === "info") { feuille.favori = !feuille.favori; el.setAttribute("aria-pressed", String(feuille.favori)); } break;
+    case "demander-suppr": $("confirme").hidden = false; $("confirme").scrollIntoView({ block: "nearest" }); break;
+    case "annuler-suppr": $("confirme").hidden = true; break;
+    case "suppr-info": if (feuille?.type === "info" && feuille.id) { feuille.supprimee = true; store.supprimerInfo(feuille.id); toast("Info supprimée"); fermer(); } break;
+    case "sujets": ouvrir({ type: "sujets", edition: null, couleur: PALETTE[0] }); break;
+    case "suj-nouveau": if (feuille?.type === "sujets") { feuille.edition = "nouveau"; feuille.couleur = PALETTE[etat.sujets.length % PALETTE.length]; rendreFeuille(); $("s-nom")?.focus(); } break;
+    case "suj-editer": if (feuille?.type === "sujets") { feuille.edition = id; feuille.couleur = sujetDe(id)?.couleur ?? PALETTE[0]; rendreFeuille(); } break;
+    case "suj-liste": if (feuille?.type === "sujets") { feuille.edition = null; rendreFeuille(); } break;
+    case "couleur": if (feuille?.type === "sujets") { feuille.couleur = v; presser("couleur", v); } break;
+    case "suj-enregistrer": {
+      if (feuille?.type !== "sujets" || !feuille.edition) break;
+      const nom = val("s-nom").trim(), parentId = val("s-parent") || null;
+      if (!nom) { $("s-nom").focus(); toast("Donne un nom au sujet"); break; }
+      const s = sujetDe(feuille.edition);
+      if (s) store.ecrireSujet({ ...s, nom, couleur: feuille.couleur, parentId });
+      else creerSujet(nom, parentId, feuille.couleur);
+      feuille.edition = null; rendreFeuille(); toast("Sujet enregistré");
+      break;
+    }
+    case "suppr-sujet":
+      if (feuille?.type === "sujets" && feuille.edition) {
+        if (filtreSujet === feuille.edition) filtreSujet = null;
+        store.supprimerSujet(feuille.edition); feuille.edition = null; rendreFeuille(); toast("Sujet supprimé");
+      }
+      break;
+  }
+}
+document.addEventListener("click", (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+  if (el) agir(el.dataset.act!, el);
+});
+document.addEventListener("change", (e) => {
+  const el = e.target as HTMLSelectElement;
+  if (el.id !== "f-sujet") return;
+  const champ = $<HTMLInputElement>("f-nouveau");
+  champ.hidden = el.value !== "__nouveau";
+  if (!champ.hidden) champ.focus();
+});
+
+// ---------- Connexion ----------
+async function connexion() {
+  connexionEnCours = true; erreurConnexion = ""; rendre();
   try {
     await signInWithPopup(auth, googleProvider);
   } catch (e: any) {
-    const code = e?.code || "inconnu";
-    if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
-      await signInWithRedirect(auth, googleProvider);
-      return;
-    }
-    error = errText(code);
+    const code: string = e?.code || "inconnu";
+    if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") { await signInWithRedirect(auth, googleProvider); return; }
+    const textes: Record<string, string> = {
+      "auth/popup-closed-by-user": "Connexion annulée.",
+      "auth/cancelled-popup-request": "Connexion annulée.",
+      "auth/unauthorized-domain": "Domaine non autorisé dans Firebase (Authentication › Paramètres › Domaines autorisés).",
+      "auth/network-request-failed": "Pas de réseau. Réessaie une fois connecté.",
+    };
+    erreurConnexion = textes[code] || `Erreur (${code}).`;
   }
-  busy = false; render();
+  connexionEnCours = false; rendre();
 }
 
-// Test de synchro : écrit un petit document dans l'espace du compte.
-async function pingSync(u: User) {
-  if (!navigator.onLine) { sync = "offline"; render(); return; }
-  try {
-    await setDoc(doc(db, "users", u.uid, "meta", "appareil"), { derniereVisite: serverTimestamp(), version: VERSION }, { merge: true });
-    sync = "ok";
-  } catch (e: any) {
-    sync = e?.code === "permission-denied" ? "rules" : "error";
-  }
-  render();
+function surDonnees(e: Etat) {
+  etat = e;
+  rendre();
+  if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
 }
-
-const syncLine = () => {
-  switch (sync) {
-    case "ok": return `<span class="dot ok"></span>Synchronisée`;
-    case "rules": return `<span class="dot warn"></span>Règles de sécurité à installer`;
-    case "offline": return `<span class="dot"></span>Hors ligne (synchro au retour du réseau)`;
-    case "error": return `<span class="dot warn"></span>Erreur de synchro`;
-    default: return `<span class="dot"></span>Vérification…`;
-  }
-};
-
-function render() {
-  const online = navigator.onLine;
-  const style = getStyle();
-  app.innerHTML = `
-    <header class="brand">
-      <h1>Neuro<b>Space</b></h1>
-      <p>Personal knowledge system</p>
-    </header>
-
-    <section class="panel">
-      <dl class="stat">
-        <dt>Réseau</dt><dd><span class="dot ${online ? "ok" : ""}"></span>${online ? "En ligne" : "Hors ligne"}</dd>
-        <dt>Compte</dt><dd>${user ? esc(user.email || user.displayName || "Connecté") : "Non connecté"}</dd>
-        ${user ? `<dt>Mémoire</dt><dd>${syncLine()}</dd>` : ""}
-        <dt>Infos</dt><dd>0 (étape 2)</dd>
-      </dl>
-    </section>
-
-    ${user ? `
-      <section class="panel">
-        <p class="section-title">Connecté</p>
-        <p class="msg">Ton cerveau est prêt à recevoir ses premières infos. Le cerveau en points et la prise de notes arrivent dans les prochaines étapes.</p>
-        <div class="row" style="margin-top:14px"><button id="logout">Se déconnecter</button></div>
-      </section>` : `
-      <section class="panel">
-        <p class="section-title">Connexion</p>
-        <button class="primary" id="login" ${busy ? "disabled" : ""}>${busy ? "Connexion…" : "Se connecter avec Google"}</button>
-        ${error ? `<p class="msg err" style="margin-top:10px">${esc(error)}</p>` : ""}
-      </section>`}
-
-    <section class="panel">
-      <p class="section-title">Style</p>
-      <div class="seg" role="group" aria-label="Style d'affichage">
-        <button data-style="terminal" aria-pressed="${style === "terminal"}">Ordinateur</button>
-        <button data-style="classic" aria-pressed="${style === "classic"}">Classique</button>
-      </div>
-    </section>
-
-    <p class="foot">${VERSION}</p>
-  `;
-  document.getElementById("login")?.addEventListener("click", login);
-  document.getElementById("logout")?.addEventListener("click", () => signOut(auth));
-  app.querySelectorAll<HTMLButtonElement>("[data-style]").forEach((b) =>
-    b.addEventListener("click", () => { setStyle(b.dataset.style as Style); render(); })
-  );
+function entrer(c: typeof compte) {
+  compte = c; authPret = true; connexionEnCours = false;
+  etat = store.vide(); liste = "toutes"; filtreSujet = null;
+  if (c) store.ecouter(c.uid, surDonnees); else store.arreter();
+  rendre();
 }
+if (store.DEMO) entrer({ uid: "demo", email: "demo@exemple.fr" });
+else onAuthStateChanged(auth, (u) => entrer(u ? { uid: u.uid, email: u.email || u.displayName || "Connecté" } : null));
 
-onAuthStateChanged(auth, (u) => {
-  user = u; busy = false; sync = "idle"; render();
-  if (u) pingSync(u);
-});
-window.addEventListener("online", () => { render(); if (user && sync !== "ok") pingSync(user); });
-window.addEventListener("offline", render);
-
-render();
-startBackground(document.getElementById("bg") as HTMLCanvasElement);
+window.addEventListener("online", () => surDonnees(etat));
+window.addEventListener("offline", () => surDonnees(etat));
+rendre();

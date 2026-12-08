@@ -2,10 +2,21 @@
 // Un seul fichier texte, créé par l'appli et mis à jour à chaque changement.
 // Avec l'autorisation « drive.file », l'appli ne voit QUE les fichiers qu'elle a créés.
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { db } from "./firebase";
+import { app, db } from "./firebase";
 import type { Info, Sujet } from "./store";
 
-export const CLIENT_ID = ""; // ID client OAuth « Web client (auto created by Google Service) »
+// L'ID client OAuth (« Web client (auto created by Google Service) ») est lu dans la configuration publique
+// du projet Firebase : c'est celui de la connexion Google. Rien à recopier à la main.
+let clientId = (() => { try { return localStorage.getItem("ns.drive.client") || ""; } catch { return ""; } })();
+async function trouverClientId(): Promise<string> {
+  if (clientId) return clientId;
+  const r = await fetch(`https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${app.options.apiKey}`);
+  const j = await r.json();
+  const g = (j.idpConfig || []).find((x: any) => String(x.provider).toLowerCase().startsWith("google"));
+  if (!g?.clientId) throw new Error("client-id");
+  clientId = g.clientId; poser("ns.drive.client", clientId);
+  return clientId;
+}
 const PORTEE = "https://www.googleapis.com/auth/drive.file";
 export const NOM_FICHIER = "NeuroSpace - ma mémoire.txt";
 
@@ -15,7 +26,7 @@ const poser = (k: string, v: string | null) => { try { v === null ? localStorage
 let jeton = "", expire = 0;
 try { const j = JSON.parse(lire("ns.drive.jeton") || "null"); if (j?.t) { jeton = j.t; expire = j.e; } } catch { /* rien */ }
 
-export const configure = () => !!CLIENT_ID;
+export const configure = () => true;
 export const active = () => lire("ns.drive") === "1";
 export const activer = (oui: boolean) => { poser("ns.drive", oui ? "1" : null); if (!oui) { poser("ns.drive.empreinte", null); poser("ns.drive.date", null); } };
 export const jetonValide = () => !!jeton && expire > Date.now() + 60_000;
@@ -24,17 +35,16 @@ export const derniereCopie = () => Number(lire("ns.drive.date")) || 0;
 // ---------- Autorisation Google (Google Identity Services) ----------
 let client: any = null, chargement: Promise<void> | null = null;
 export function preparer(email: string): Promise<void> {
-  if (!CLIENT_ID) return Promise.resolve();
-  if (!chargement) chargement = new Promise<void>((ok, ko) => {
+  if (!chargement) chargement = trouverClientId().then((id) => new Promise<void>((ok, ko) => {
     const s = document.createElement("script");
     s.src = "https://accounts.google.com/gsi/client"; s.async = true;
     s.onload = () => {
-      client = (window as any).google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: PORTEE, login_hint: email, callback: () => {} });
+      client = (window as any).google.accounts.oauth2.initTokenClient({ client_id: id, scope: PORTEE, login_hint: email, callback: () => {} });
       ok();
     };
-    s.onerror = () => { chargement = null; ko(new Error("chargement")); };
+    s.onerror = () => ko(new Error("chargement"));
     document.head.append(s);
-  });
+  })).catch((e) => { chargement = null; throw e; });
   return chargement;
 }
 export const pret = () => !!client;

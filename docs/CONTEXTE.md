@@ -50,8 +50,9 @@ NeuroSpace est le « deuxième cerveau » d'Antoine : une bibliothèque personne
 ## En cours : étape 12, vraie appli Android (APK)
 
 - Le dépôt `Retrotiti.github.io` est prêt : `.nojekyll`, `index.html` qui renvoie vers `/NeuroSpace/`, et un `.well-known/assetlinks.json` **provisoire (`[]`)**.
-- **Prochaine action d'Antoine :** sur pwabuilder.com, avec l'adresse `https://retrotiti.github.io/NeuroSpace/`, faire Package for stores → Android, avec le Package ID `io.github.retrotiti.neurospace`, le nom `NeuroSpace` et une **nouvelle clé de signature**. Il garde précieusement `signing.keystore` et `signing-key-info.txt`, puis envoie à Claude le contenu de `assetlinks.json`.
-- **Ensuite, Claude :** remplacer `.well-known/assetlinks.json` par ce contenu, publier, puis guider l'installation de l'APK. Antoine pourra alors désinstaller la version installée depuis Chrome : ses données restent dans son compte.
+- Antoine utilise **Android Studio** (plus PWABuilder). Le projet est dans le dossier `android/` de ce dépôt (Trusted Web Activity, modèle Bubblewrap), avec son guide pas à pas `android/LISEZMOI.md`.
+- **Prochaine action d'Antoine :** ouvrir `android/` dans Android Studio, créer la clé `neurospace.keystore` (alias `neurospace`, à garder précieusement), générer l'APK signé, puis envoyer à Claude l'APK ou l'empreinte SHA-256.
+- **Ensuite, Claude :** mettre l'empreinte dans `.well-known/assetlinks.json` du dépôt `Retrotiti.github.io`, publier, puis guider l'installation. Antoine pourra alors désinstaller la version installée depuis Chrome : ses données restent dans son compte.
 
 ## Technique
 
@@ -91,4 +92,4 @@ NeuroSpace est le « deuxième cerveau » d'Antoine : une bibliothèque personne
 
 - Poser une question en langage naturel à une IA sur ses infos (jamais sur les infos cachées).
 - Importer depuis d'autres applis (Keep, Samsung Notes, Obsidian).
-- Mise à jour de l'APK : version suivante dans PWABuilder, avec la même clé de signature.
+- Mise à jour de l'APK : augmenter `versionCode` dans `android/app/build.gradle`, puis signer avec la même clé dans Android Studio.

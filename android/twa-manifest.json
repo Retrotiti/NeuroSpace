@@ -1,0 +1,90 @@
+{
+  "packageId": "io.github.retrotiti.neurospace",
+  "host": "retrotiti.github.io",
+  "name": "NeuroSpace",
+  "launcherName": "NeuroSpace",
+  "display": "standalone",
+  "themeColor": "#07080A",
+  "themeColorDark": "#000000",
+  "navigationColor": "#000000",
+  "navigationColorDark": "#000000",
+  "navigationDividerColor": "#000000",
+  "navigationDividerColorDark": "#000000",
+  "backgroundColor": "#07080A",
+  "enableNotifications": true,
+  "startUrl": "/NeuroSpace/",
+  "iconUrl": "https://retrotiti.github.io/NeuroSpace/icon-512.png",
+  "maskableIconUrl": "https://retrotiti.github.io/NeuroSpace/icon-maskable-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./neurospace.keystore",
+    "alias": "neurospace"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Nouvelle info",
+      "shortName": "Nouvelle",
+      "url": "https://retrotiti.github.io/NeuroSpace/?action=nouvelle",
+      "chosenIconUrl": "https://retrotiti.github.io/NeuroSpace/icon-192.png"
+    },
+    {
+      "name": "Dicter une info",
+      "shortName": "Dicter",
+      "url": "https://retrotiti.github.io/NeuroSpace/?action=dicter",
+      "chosenIconUrl": "https://retrotiti.github.io/NeuroSpace/icon-192.png"
+    },
+    {
+      "name": "Rechercher",
+      "shortName": "Rechercher",
+      "url": "https://retrotiti.github.io/NeuroSpace/?action=chercher",
+      "chosenIconUrl": "https://retrotiti.github.io/NeuroSpace/icon-192.png"
+    },
+    {
+      "name": "Console",
+      "shortName": "Console",
+      "url": "https://retrotiti.github.io/NeuroSpace/?action=console",
+      "chosenIconUrl": "https://retrotiti.github.io/NeuroSpace/icon-192.png"
+    }
+  ],
+  "generatorApp": "unknown",
+  "webManifestUrl": "https://retrotiti.github.io/NeuroSpace/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://retrotiti.github.io/NeuroSpace/",
+  "minSdkVersion": 24,
+  "shareTarget": {
+    "action": "https://retrotiti.github.io/NeuroSpace/partage",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "titre",
+      "text": "texte",
+      "url": "lien",
+      "files": [
+        {
+          "name": "images",
+          "accept": [
+            "image/*"
+          ]
+        }
+      ]
+    }
+  },
+  "orientation": "default",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "displayOverride": [],
+  "appVersion": "1.0.0"
+}

@@ -1,0 +1,14 @@
+# Fichiers créés par Android Studio / Gradle
+.gradle/
+build/
+app/build/
+app/release/
+local.properties
+.idea/
+*.iml
+captures/
+# JAMAIS de clé de signature dans le dépôt (elle reste sur l'ordinateur d'Antoine)
+*.keystore
+*.jks
+*.apk
+*.aab

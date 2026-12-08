@@ -34,6 +34,7 @@ export default defineConfig({
           { name: "Dicter une info", short_name: "Dicter", url: "./?action=dicter", icons: [{ src: "icon-192.png", sizes: "192x192" }] },
           { name: "Rechercher", short_name: "Rechercher", url: "./?action=chercher", icons: [{ src: "icon-192.png", sizes: "192x192" }] },
           { name: "Console", short_name: "Console", url: "./?action=console", icons: [{ src: "icon-192.png", sizes: "192x192" }] },
+          { name: "Réviser", short_name: "Réviser", url: "./?action=revision", icons: [{ src: "icon-192.png", sizes: "192x192" }] },
         ],
         icons: [
           { src: "icon-192.png", sizes: "192x192", type: "image/png" },

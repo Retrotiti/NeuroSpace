@@ -13,7 +13,7 @@ import * as images from "./images";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.12 · ne rien perdre";
+const VERSION = "v0.13 · mémoire active";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -30,14 +30,15 @@ type Liste = "toutes" | "recentes" | "favoris" | "organiser";
 type Feuille =
   | null
   | { type: "info"; id: string | null; mode: "lecture" | "ecriture"; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string };
-      images: string[]; ajoutees: string[]; idPrevu?: string } // images : liste en cours d'édition ; ajoutees : créées pendant cette édition
+      images: string[]; ajoutees: string[]; idPrevu?: string; retenir?: boolean } // images : liste en cours d'édition ; ajoutees : créées pendant cette édition
   | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
   | { type: "console" }
   | { type: "corbeille" }
   | { type: "historique"; id: string; versions: store.Version[] | null; ouverte: number }
-  | { type: "restauration"; sauvegarde: drive.Sauvegarde };
+  | { type: "restauration"; sauvegarde: drive.Sauvegarde }
+  | { type: "revision"; cartes: string[]; i: number; montree: boolean; savais: number; oublie: number };
 
 let compte: { uid: string; email: string } | null = null;
 let authPret = false, connexionEnCours = false, erreurConnexion = "";
@@ -290,6 +291,7 @@ function rendreBrut() {
         </div></section>`;
     }
     app.innerHTML = `${tete}
+      ${htmlRappels()}
       <div id="zone">${htmlZoneCerveau()}</div>
       ${etat.pret && !etat.infos.length ? `<p class="vide">${vide}</p>` : ""}
       <div class="outils">
@@ -299,7 +301,7 @@ function rendreBrut() {
     return;
   }
 
-  app.innerHTML = `${tete}<div id="zone">${htmlZoneListe()}</div>${plus}`;
+  app.innerHTML = `${tete}${htmlRappels()}<div id="zone">${htmlZoneListe()}</div>${plus}`;
 }
 
 // Zones mises à jour seules pendant la frappe (le champ de recherche garde le clavier ouvert).
@@ -400,6 +402,7 @@ function rendreFeuille() {
     chargerImages();
   }
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
+  else if (feuille.type === "revision") { feuilleEl.innerHTML = tete("Tu te souviens ?") + htmlRevision(feuille); chargerImages(); return; }
   else if (feuille.type === "corbeille") feuilleEl.innerHTML = tete("Corbeille") + htmlCorbeille();
   else if (feuille.type === "historique") { feuilleEl.innerHTML = tete("Historique") + htmlHistorique(feuille); dechiffrerVersions(feuille); }
   else if (feuille.type === "restauration") feuilleEl.innerHTML = tete("Restaurer") + htmlRestauration(feuille.sauvegarde);
@@ -438,6 +441,7 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
       <div class="seg cinq" role="group" aria-label="Importance">${[1, 2, 3, 4, 5].map((n) => `<button data-act="importance" data-v="${n}" aria-pressed="${n === f.importance}">${n}</button>`).join("")}</div>
     </div>
     <button class="bascule" data-act="ed-favori" aria-pressed="${f.favori}">★ Favori</button>
+    <button class="bascule" data-act="ed-retenir" aria-pressed="${!!f.retenir}">🧠 À retenir (révisions)</button>
     <button class="bascule" id="b-cachee" data-act="ed-cachee" aria-pressed="${f.cachee}">🔒 Info cachée (chiffrée)</button>
     <div id="dv-inline" hidden><p class="msg">Déverrouille d'abord tes infos cachées :</p>${htmlDeverrouiller()}</div>
     <button class="primaire" data-act="enregistrer">Enregistrer</button>
@@ -464,6 +468,8 @@ function htmlLecture(o: Info): string {
     <div class="riche">${o.texte ? riche.enHtml(o.texte, resoudre) : o.images.length ? "" : `<p class="msg">Pas de texte pour l'instant.</p>`}</div>
     ${o.images.length ? `<div class="galerie">${o.images.map((id, k) => `<button class="vignette" data-act="voir-image" data-k="${k}" aria-label="Voir l'image ${k + 1}"><img data-img="${esc(id)}" alt=""></button>`).join("")}</div>` : ""}
     ${v.length ? `<div class="etiquette">Liée à<div class="chips">${v.map((i) => `<button data-act="ouvrir-lien" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>${esc(i.titre)}</button>`).join("")}</div></div>` : ""}
+    ${htmlSuggestionsLiens(o)}
+    ${aReviser(o) ? `<p class="msg">🧠 ${o.rev ? `Prochaine révision ${o.rev.prochaine <= Date.now() ? "dès maintenant" : jourRelatif(o.rev.prochaine)}` : "Sera proposée à la prochaine révision"}</p>` : ""}
     <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
     <div class="row"><button class="primaire" data-act="modifier">✎ Modifier</button><button data-act="historique">🕘 Historique</button></div>
   </article>`;
@@ -635,7 +641,7 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     const titre = titreSaisi || riche.simplifier(texte).split("\n")[0].slice(0, 80) || (imgs.length ? `Photo du ${new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}` : "");
     if (!titre) { nettoyer([]); return; } // rien de saisi
     const id = f.idPrevu ?? store.nouvelId("infos");
-    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), images: imgs, supprimeLe: null, miniature: f.cachee ? null : (miniatures.get(imgs[0]) ?? null), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, retenir: !!f.retenir, rev: null, liens: cites(id), images: imgs, supprimeLe: null, miniature: f.cachee ? null : (miniatures.get(imgs[0]) ?? null), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
     nettoyer(imgs);
     convertirImages(f.ajoutees.filter((x) => imgs.includes(x)), f.cachee);
     if (!f.cachee && imgs.length && !info.miniature) majMiniature(id, imgs[0]);
@@ -647,8 +653,8 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     const liens = unir(o.liens, cites(o.id));
     const imagesChangees = imgs.join() !== o.images.join();
     if (titre !== o.titre || texte !== o.texte) garderVersion(o.id);
-    if (imagesChangees || liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
-      const meta = { sujetId, importance: f.importance, favori: f.favori, liens, images: imgs, modifieLe: t, ...(f.cachee ? { miniature: null } : {}) };
+    if (imagesChangees || liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || !!f.retenir !== !!o.retenir || f.cachee !== o.cachee) {
+      const meta = { sujetId, importance: f.importance, favori: f.favori, retenir: !!f.retenir, liens, images: imgs, modifieLe: t, ...(f.cachee ? { miniature: null } : {}) };
       nettoyer(imgs);
       convertirImages(f.cachee !== o.cachee ? imgs : f.ajoutees.filter((x) => imgs.includes(x)), f.cachee);
       if (!f.cachee && (imgs[0] !== o.images[0] || f.cachee !== o.cachee || !o.miniature)) majMiniature(o.id, imgs[0]);
@@ -718,7 +724,7 @@ function trouver(nom: string): Info | undefined {
 const COMMANDES: [string, string][] = [
   ["ajouter <titre>", "Créer une connaissance"], ["chercher <texte>", "Rechercher"], ["viser <nom>", "Centrer et isoler un point"],
   ["synapse <nom>", "Explorer le voisinage"], ["chemin <a> > <b>", "Calculer un chemin"], ["hasard", "Ouvrir une mémoire au hasard"],
-  ["sante", "Diagnostic du cerveau"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["effacer", "Effacer l'écran"],
+  ["sante", "Diagnostic du cerveau"], ["reviser", "Lancer une révision"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["effacer", "Effacer l'écran"],
 ];
 function executer(brut: string) {
   const cmd = brut.trim(); if (!cmd) return;
@@ -771,6 +777,7 @@ function executer(brut: string) {
       ecrire(`INFOS ${etat.infos.length} · LIENS ${nbLiens()} · SUJETS ${etat.sujets.length}`, "ok");
       ecrire(`ISOLÉES ${h.isolees} · À ORGANISER ${h.aOrganiser} · DOUBLONS POSSIBLES ${h.doublons} · OUBLIÉES ${h.oubliees}`); break;
     }
+    case "reviser": case "revision": { const c = cartesDues(true); if (!c.length) { ecrire("RIEN À RÉVISER : coche « À retenir » ou mets l'importance à 4 ou 5.", "err"); break; } ecrire(`RÉVISION : ${c.length} SOUVENIR${c.length > 1 ? "S" : ""}`, "ok"); lancerRevision(c); break; }
     case "2d": case "3d": troisD = mot === "3d"; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); ecrire(`VUE : ${mot.toUpperCase()}`, "ok"); break;
     default: ecrire(`COMMANDE INCONNUE : ${esc(mot)}. Tape aide.`, "err");
   }
@@ -914,7 +921,7 @@ function ouvrirInfo(id: string) {
     if (!coffre.ouvert()) { ouvrir({ type: "verrou", ensuite: id }); return; }
     if (!clair.has(id)) { toast("Info illisible avec cette clé"); return; }
   }
-  ouvrir({ type: "info", id, mode: "lecture", importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false, images: [...i.images], ajoutees: [] });
+  ouvrir({ type: "info", id, mode: "lecture", importance: i.importance, favori: i.favori, cachee: i.cachee, retenir: !!i.retenir, supprimee: false, images: [...i.images], ajoutees: [] });
   store.majInfo(id, { consulteLe: Date.now() });
 }
 function htmlDeverrouiller(): string {
@@ -1062,7 +1069,122 @@ function lancerActionDemarrage() {
   else if (a === "nouvelle") { nouvelle(); $("f-titre")?.focus(); }
   else if (a === "dicter") { nouvelle(); const c = $<HTMLTextAreaElement>("f-texte"); if (c) dicter(c, feuilleEl.querySelector<HTMLElement>('[data-cible="f-texte"]')); }
   else if (a === "console") ouvrir({ type: "console" });
+  else if (a === "revision") { const c = cartesDues(true); if (c.length) lancerRevision(c); else toast("Rien à réviser pour l'instant"); }
   else if (a === "chercher") { vue = "liste"; noter("ns.vue", vue); rendre(); $("q")?.focus(); }
+}
+
+// ---------- Mémoire active : révisions, souvenir du jour, liens suggérés (étape 10) ----------
+const JOUR = 86400000, HUIT_HEURES = 8 * 3600000;
+const INTERVALLES = [1, 3, 7, 21, 60, 120]; // jours avant de revoir une info qu'on savait
+const aujourdhui = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const lisible = (i: Info) => !(i.cachee && !clair.has(i.id));
+const aReviser = (i: Info) => (i.retenir || i.importance >= 4) && lisible(i) && !!(i.texte.trim() || i.images.length);
+function jourRelatif(t: number) {
+  const j = Math.round((t - Date.now()) / JOUR);
+  return j <= 0 ? "aujourd'hui" : j === 1 ? "demain" : `dans ${j} jours`;
+}
+// Les infos dont la révision est due, les plus en retard d'abord (2 par séance).
+function cartesDues(meme: boolean): string[] {
+  const derniere = Number(memo("ns.rev.derniere", "0"));
+  if (!meme && Date.now() - derniere < HUIT_HEURES - 30 * 60000) return [];
+  return etat.infos.filter((i) => aReviser(i) && (i.rev?.prochaine ?? 0) <= Date.now())
+    .sort((a, b) => (a.rev?.prochaine ?? 0) - (b.rev?.prochaine ?? 0) || b.importance - a.importance)
+    .slice(0, 2).map((i) => i.id);
+}
+function lancerRevision(cartes: string[]) {
+  ouvrir({ type: "revision", cartes, i: 0, montree: false, savais: 0, oublie: 0 });
+}
+function htmlRevision(f: Extract<Feuille, { type: "revision" }>): string {
+  if (f.i >= f.cartes.length) {
+    const prochaine = Date.now() + HUIT_HEURES;
+    return `<div class="champs revision fin"><p class="r-gros">✓</p>
+      <p><b>Révision terminée.</b> ${f.savais} su${f.savais > 1 ? "s" : ""}, ${f.oublie} à revoir bientôt.</p>
+      <p class="msg">Prochaine révision vers ${new Date(prochaine).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}.</p>
+      <button class="primaire" data-act="fermer">Fermer</button></div>`;
+  }
+  const o = etat.infos.find((i) => i.id === f.cartes[f.i]);
+  if (!o) { f.i++; return htmlRevision(f); }
+  const s = sujetDe(o.sujetId);
+  return `<div class="champs revision">
+    <p class="r-compte">Souvenir ${f.i + 1} / ${f.cartes.length}</p>
+    <div class="r-carte ${f.montree ? "retournee" : ""}" style="--c:${s ? esc(s.couleur) : "var(--line)"}">
+      <p class="r-sujet">${s ? esc(s.nom) : "À organiser"}</p>
+      <h3>${esc(o.titre)}</h3>
+      ${f.montree
+        ? `<div class="riche">${o.texte ? riche.enHtml(o.texte, resoudre) : ""}</div>
+           ${o.images.length ? `<div class="galerie">${o.images.map((id) => `<div class="vignette"><img data-img="${esc(id)}" alt=""></div>`).join("")}</div>` : ""}`
+        : `<p class="msg">Essaie de te rappeler ce que tu as noté, puis retourne la carte.</p>`}
+    </div>
+    ${f.montree
+      ? `<div class="row"><button class="danger" data-act="rv-repondre" data-v="oublie">Oublié</button><button class="primaire" data-act="rv-repondre" data-v="savais">Je savais</button></div>`
+      : `<button class="primaire" data-act="rv-montrer">Retourner la carte</button>`}
+  </div>`;
+}
+function repondre(f: Extract<Feuille, { type: "revision" }>, savais: boolean) {
+  const o = etat.infos.find((i) => i.id === f.cartes[f.i]);
+  if (o) {
+    const niveau = savais ? Math.min((o.rev?.niveau ?? -1) + 1, INTERVALLES.length - 1) : 0;
+    const t = Date.now();
+    const prochaine = savais ? t + INTERVALLES[niveau] * JOUR : t + HUIT_HEURES; // oubliée : revient à la séance suivante
+    store.majInfo(o.id, { rev: { niveau, prochaine, derniere: t }, consulteLe: t });
+  }
+  if (savais) f.savais++; else f.oublie++;
+  f.i++; f.montree = false;
+  if (f.i >= f.cartes.length) { noter("ns.rev.derniere", String(Date.now())); planifierRappel(); }
+  rendreFeuille();
+}
+// Une info au hasard du jour, parmi celles qu'on n'a pas ouvertes depuis longtemps.
+function souvenirDuJour(): Info | null {
+  const l = etat.infos.filter((i) => lisible(i) && (i.texte.trim() || i.images.length)).sort((a, b) => a.consulteLe - b.consulteLe);
+  if (!l.length) return null;
+  let h = 0; for (const c of aujourdhui()) h = (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0;
+  return l[h % Math.max(1, Math.ceil(l.length / 3))];
+}
+function htmlRappels(): string {
+  if (!etat.pret) return "";
+  const dues = cartesDues(false).length, s = memo("ns.souvenir.vu", "") === aujourdhui() ? null : souvenirDuJour();
+  return `${dues ? `<button class="rappel revision-due" data-act="reviser"><span>🧠</span><span><b>Tu te souviens ?</b> ${dues} souvenir${dues > 1 ? "s" : ""} à revoir</span><span>›</span></button>` : ""}
+    ${s ? `<div class="rappel souvenir"><button data-act="ouvrir" data-id="${s.id}"><span>💭</span><span><b>Souvenir du jour</b> ${esc(s.titre)}</span></button><button class="rond" data-act="souvenir-ok" aria-label="Masquer jusqu'à demain">✕</button></div>` : ""}`;
+}
+// Liens suggérés : les infos qui partagent le plus de mots rares avec celle-ci.
+const MOTS_VIDES = new Set("pour dans avec sans sous mais donc cette tout tous toute toutes leur leurs elle elles nous vous sont etre avoir fait faire plus moins tres aussi comme quand alors apres avant entre chez meme bien encore deja ainsi autre autres celle celui ceux faut peut voir notre votre quel quelle avoir était etait sera seront fois jour jours".split(" "));
+const motsCles = (i: Info) => new Set(simple(i.titre + " " + riche.simplifier(i.texte)).split(/[^a-z0-9]+/).filter((m) => m.length >= 4 && !MOTS_VIDES.has(m) && !/^https?$|^www$/.test(m)));
+function htmlSuggestionsLiens(o: Info): string {
+  const moi = motsCles(o);
+  if (!moi.size) return "";
+  const deja = new Set([o.id, ...voisins(o.id).map((i) => i.id)]);
+  const docs = etat.infos.filter(lisible), cles = new Map<string, Set<string>>(), freq = new Map<string, number>();
+  for (const i of docs) { const m = motsCles(i); cles.set(i.id, m); for (const w of m) if (moi.has(w)) freq.set(w, (freq.get(w) || 0) + 1); }
+  const l = docs.filter((i) => !deja.has(i.id)).map((i) => {
+    let sc = 0;
+    for (const w of cles.get(i.id)!) if (moi.has(w)) sc += Math.log(1 + docs.length / (freq.get(w) || 1));
+    return { i, sc: sc * (i.sujetId && i.sujetId === o.sujetId ? 1.2 : 1) };
+  }).filter((x) => x.sc > 1).sort((a, b) => b.sc - a.sc).slice(0, 3);
+  if (!l.length) return "";
+  return `<div class="etiquette">Peut-être lié à<div class="chips">${l.map(({ i }) =>
+    `<button class="suggere" data-act="lier-suggere" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>+ ${esc(i.titre)}</button>`).join("")}</div></div>`;
+}
+// Rappels : le service worker est réveillé par Chrome et prévient si une révision est due.
+async function planifierRappel() {
+  if (memo("ns.rappels", "0") !== "1" || !("caches" in window)) return;
+  const derniere = Number(memo("ns.rev.derniere", "0"));
+  const candidates = etat.infos.filter(aReviser);
+  if (!candidates.length) return;
+  const premiere = Math.min(...candidates.map((i) => i.rev?.prochaine ?? 0));
+  const prochaine = Math.max(derniere + HUIT_HEURES, premiere);
+  const n = Math.min(2, candidates.filter((i) => (i.rev?.prochaine ?? 0) <= prochaine).length);
+  try { await (await caches.open("revision")).put("prochaine", new Response(JSON.stringify({ prochaine, n }))); } catch { /* rien */ }
+}
+async function activerRappels() {
+  if (memo("ns.rappels", "0") === "1") { noter("ns.rappels", "0"); toast("Rappels désactivés"); if (feuille?.type === "reglages") rendreFeuille(); return; }
+  const reg = await navigator.serviceWorker?.ready.catch(() => null) as any;
+  if (!reg || !("periodicSync" in reg) || !("Notification" in window)) { toast("Ton navigateur ne permet pas les rappels automatiques : utilise le bandeau « Tu te souviens ? » à l'ouverture"); return; }
+  if ((await Notification.requestPermission()) !== "granted") { toast("Notifications refusées : autorise-les pour NeuroSpace dans les réglages Android"); return; }
+  try { await reg.periodicSync.register("revision", { minInterval: HUIT_HEURES }); }
+  catch { toast("Chrome n'autorise pas encore les rappels pour l'appli : installe-la et utilise-la quelques jours"); return; }
+  noter("ns.rappels", "1"); planifierRappel();
+  toast("Rappels activés (Chrome choisit le moment exact)");
+  if (feuille?.type === "reglages") rendreFeuille();
 }
 
 // ---------- Ne rien perdre : corbeille, historique, restauration (étape 9) ----------
@@ -1140,6 +1262,7 @@ function htmlSecurite(): string {
   return `<div class="champs" style="padding-top:0">
     <button data-act="corbeille">🗑 Corbeille (${n})</button>
     <button data-act="restaurer-drive">⟲ Restaurer depuis Google Drive</button>
+    <button data-act="rappels">🔔 Rappels de révision ${memo("ns.rappels", "0") === "1" ? "(activés)" : ""}</button>
     <p class="msg">Robot Google : copie Drive et sauvegarde à jour toutes les 10 minutes, même appli fermée.
       <a href="https://github.com/Retrotiti/NeuroSpace/blob/main/robot/LISEZMOI.md" target="_blank" rel="noopener">Comment l'installer</a></p>
   </div>`;
@@ -1297,6 +1420,7 @@ function agir(act: string, el: HTMLElement) {
       break;
     }
     case "cf-changer": { const f = feuilleEl.querySelector<HTMLElement>('[data-form="ch-code"]'); if (f) { f.hidden = !f.hidden; f.querySelector("input")?.focus(); } break; }
+    case "ed-retenir": if (feuille?.type === "info") { feuille.retenir = !feuille.retenir; el.setAttribute("aria-pressed", String(feuille.retenir)); } break;
     case "ed-favori": if (feuille?.type === "info") { feuille.favori = !feuille.favori; el.setAttribute("aria-pressed", String(feuille.favori)); } break;
     case "demander-suppr": $("confirme").hidden = false; $("confirme").scrollIntoView({ block: "nearest" }); break;
     case "annuler-suppr": $("confirme").hidden = true; break;
@@ -1306,6 +1430,12 @@ function agir(act: string, el: HTMLElement) {
       feuille.supprimee = true; store.majInfo(fid, { supprimeLe: Date.now() }); fermer();
       toast("Info mise à la corbeille", { libelle: "Annuler", faire: () => { store.majInfo(fid, { supprimeLe: null }); toast("Info récupérée"); } });
     } break;
+    case "reviser": { const c = cartesDues(false); if (c.length) lancerRevision(c); else toast("Rien à réviser pour l'instant"); break; }
+    case "rv-montrer": if (feuille?.type === "revision") { feuille.montree = true; rendreFeuille(); } break;
+    case "rv-repondre": if (feuille?.type === "revision") repondre(feuille, v === "savais"); break;
+    case "souvenir-ok": noter("ns.souvenir.vu", aujourdhui()); rendre(); break;
+    case "lier-suggere": if (feuille?.type === "info" && feuille.id) basculerLien(feuille.id, id); break;
+    case "rappels": activerRappels(); break;
     case "toast-action": { const f = actionToast; actionToast = null; toastEl.classList.remove("vu", "action"); f?.(); break; }
     case "corbeille": ouvrir({ type: "corbeille" }); break;
     case "recuperer": store.majInfo(id, { supprimeLe: null }); toast("Info récupérée"); break;
@@ -1383,7 +1513,7 @@ function surDonnees(e: Etat) {
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
   if (feuille?.type === "info" && feuille.mode === "lecture") rafraichirLecture();
-  if (e.pret) { planifierCopie(); lancerActionDemarrage(); purgerCorbeille(); }
+  if (e.pret) { planifierCopie(); lancerActionDemarrage(); purgerCorbeille(); planifierRappel(); }
   if (feuille?.type === "corbeille") rendreFeuille();
 }
 function entrer(c: typeof compte) {
@@ -1409,10 +1539,16 @@ if (lireStyle() === "terminal" && !matchMedia("(prefers-reduced-motion: reduce)"
   const lignes = [
     `<b>NEUROSPACE BIOS</b> ${VERSION.split(" ")[0]}`, "(C) 2026 SYSTÈMES RETROTITI", "",
     "CORTEX PRÉFRONTAL ........ <i>OK</i>", "TEST MÉMOIRE 640K ........ <i>OK</i>",
-    `LIAISON SYNCHRO .......... <i>${navigator.onLine ? "EN LIGNE" : "LOCALE"}</i>`, "CHARGEMENT DU GRAPHE ...", "", "&gt; PRÊT_",
+    `LIAISON SYNCHRO .......... <i>${navigator.onLine ? "EN LIGNE" : "LOCALE"}</i>`, "CHARGEMENT DU GRAPHE ...",
+    () => { const s = souvenirDuJour(); return s ? `SOUVENIR DU JOUR ......... <i>« ${esc(s.titre.slice(0, 40))} »</i>` : ""; },
+    "", "&gt; PRÊT_",
   ];
   let k = 0;
   const finir = () => { clearInterval(tic); ecran.classList.add("fin"); setTimeout(() => ecran.remove(), 400); };
-  const tic = setInterval(() => { if (k < lignes.length) ecran.insertAdjacentHTML("beforeend", lignes[k++] + "\n"); else finir(); }, 130);
+  const tic = setInterval(() => {
+    if (k >= lignes.length) { finir(); return; }
+    const l = lignes[k++], t = typeof l === "function" ? l() : l;
+    if (t !== "" || typeof l !== "function") ecran.insertAdjacentHTML("beforeend", t + "\n");
+  }, 130);
   ecran.addEventListener("click", finir);
 }

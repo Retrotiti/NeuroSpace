@@ -20,7 +20,10 @@ export interface Info {
   modifieLe: number;
   majLe?: number; // dernière écriture, toutes modifications confondues (sert au robot Google)
   supprimeLe: number | null; // dans la corbeille depuis cette date (null = vivante)
+  retenir?: boolean; // à faire revenir en révision même si l'importance est < 4
+  rev?: Revision | null; // suivi des révisions « Tu te souviens ? »
 }
+export type Revision = { niveau: number; prochaine: number; derniere: number };
 export interface Sujet {
   id: string;
   nom: string;
@@ -71,6 +74,8 @@ const lireInfo = (id: string, d: DocumentData): Info => ({
   modifieLe: Number(d.modifieLe) || Number(d.creeLe) || 0,
   majLe: Number(d.majLe) || 0,
   supprimeLe: Number(d.supprimeLe) || null,
+  retenir: !!d.retenir,
+  rev: d.rev && typeof d.rev === "object" ? { niveau: Number(d.rev.niveau) || 0, prochaine: Number(d.rev.prochaine) || 0, derniere: Number(d.rev.derniere) || 0 } : null,
 });
 const lireSujet = (id: string, d: DocumentData): Sujet => ({
   id,

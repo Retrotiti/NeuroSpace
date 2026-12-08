@@ -18,6 +18,32 @@ registerRoute(
   new CacheFirst({ cacheName: "fonts", plugins: [new ExpirationPlugin({ maxEntries: 20, maxAgeSeconds: 31536000 })] })
 );
 
+// Rappels de révision : Chrome réveille le service worker de temps en temps (synchro périodique).
+// L'appli lui laisse l'heure de la prochaine révision dans le cache « revision ».
+self.addEventListener("periodicsync", (e: any) => {
+  if (e.tag === "revision") e.waitUntil(rappelRevision());
+});
+async function rappelRevision() {
+  const r = await (await caches.open("revision")).match("prochaine");
+  if (!r) return;
+  const { prochaine, n } = await r.json();
+  if (!n || Date.now() < prochaine) return;
+  if ((await self.registration.getNotifications({ tag: "revision" })).length) return;
+  await self.registration.showNotification("NeuroSpace", {
+    body: n > 1 ? `${n} souvenirs à revoir. Tu te souviens ?` : "1 souvenir à revoir. Tu te souviens ?",
+    tag: "revision", icon: "icon-192.png", badge: "icon-192.png", data: { url: "./?action=revision" },
+  });
+}
+self.addEventListener("notificationclick", (e: NotificationEvent) => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const url = new URL(e.notification.data?.url || "./", self.registration.scope).href;
+    const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const f of fenetres) if ("navigate" in f) { await (f as WindowClient).navigate(url); return (f as WindowClient).focus(); }
+    return self.clients.openWindow(url);
+  })());
+});
+
 // « Partager → NeuroSpace » : Android envoie un formulaire (titre, texte, lien, images).
 // On le range dans le cache « partage », puis on ouvre l'appli qui le récupère.
 self.addEventListener("fetch", (e: FetchEvent) => {

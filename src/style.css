@@ -315,3 +315,32 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 :root[data-style="terminal"] :is(.corbeille li, .versions li) { border-radius: 3px; }
 #toast.action { width: max-content; max-width: 92vw; }
 #toast.action button { flex: none; white-space: nowrap; letter-spacing: var(--track); text-transform: var(--case); }
+
+/* Mémoire active : bandeaux, révision, suggestions */
+.rappel { width: 100%; display: flex; align-items: center; gap: 10px; margin: 0 0 8px; min-height: 52px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); text-align: left; text-transform: none; letter-spacing: 0; font-size: 14px; }
+.rappel b { font-weight: 600; margin-right: 4px; }
+.rappel > span:first-child, .rappel button > span:first-child { font-size: 20px; flex: none; }
+.rappel > span:nth-child(2) { flex: 1; overflow-wrap: anywhere; }
+.revision-due { border-color: var(--red); box-shadow: 0 0 14px #e0322b33; animation: pouls 2.4s ease-in-out infinite; }
+.revision-due > span:last-child { color: var(--red); font-size: 22px; }
+@keyframes pouls { 50% { box-shadow: 0 0 22px #e0322b55; } }
+.rappel.souvenir { padding: 0 4px 0 0; }
+.rappel.souvenir > button:first-child { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 50px; border: 0; background: none; text-align: left; text-transform: none; letter-spacing: 0; font-size: 14px; }
+.rappel.souvenir .rond { border: 0; background: none; width: 44px; color: var(--mut); }
+:root[data-style="terminal"] .rappel { border-radius: 3px; }
+.revision { gap: 18px; }
+.r-compte { margin: 0; color: var(--blue); font-size: 13px; letter-spacing: var(--track); text-transform: var(--case); }
+.r-carte { background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--c); border-radius: 16px; padding: 22px 18px; min-height: 220px; display: grid; align-content: start; gap: 12px;
+  transition: transform .45s; transform-style: preserve-3d; }
+.r-carte.retournee { animation: retourne .5s ease-out; }
+@keyframes retourne { from { transform: perspective(900px) rotateY(-90deg); opacity: .3; } to { transform: none; opacity: 1; } }
+.r-carte h3 { margin: 0; font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
+.r-sujet { margin: 0; color: var(--mut); font-size: 12px; letter-spacing: var(--track); text-transform: var(--case); }
+:root[data-style="terminal"] .r-carte { border-radius: 3px; }
+.revision .row button { flex: 1 1 120px; }
+.revision.fin { text-align: center; justify-items: center; padding-top: 30px; }
+.revision.fin p { margin: 0; }
+.r-gros { font-size: 54px; color: var(--ok); text-shadow: 0 0 18px var(--ok); }
+.chips .suggere { border-style: dashed; color: var(--mut); }
+.lecture .row button { flex: 1 1 auto; white-space: nowrap; padding: 0 12px; }

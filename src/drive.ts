@@ -2,7 +2,7 @@
 // Un seul fichier texte, créé par l'appli et mis à jour à chaque changement.
 // Avec l'autorisation « drive.file », l'appli ne voit QUE les fichiers qu'elle a créés.
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { app, db } from "./firebase";
+import { db } from "./firebase";
 import type { Info, Sujet } from "./store";
 
 // ID client OAuth « Web client (auto created by Google Service) » du projet neurospace-3b50e (non secret).

@@ -88,6 +88,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     for (const n of noeuds) { r2 = Math.max(r2, Math.hypot(n.a[0], n.a[1])); r3 = Math.max(r3, Math.hypot(n.b[0], n.b[1], n.b[2])); }
     impulsions.length = 0;
     selection(sel);
+    majGardes();
   }
 
   function selection(id: string | null) {
@@ -97,10 +98,16 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     if (n.suj) proches.add(n.suj);
     for (const e of aretes) if (e.lien) { if (e.u === n) proches.add(e.v.id); if (e.v === n) proches.add(e.u.id); }
   }
-  const vis = (n: N) =>
-    sel ? (n.id === sel || proches.has(n.id) ? 1 : 0.14)
-    : filtre ? ((n.info ? n.suj !== null && filtre.has(n.suj) : filtre.has(n.id)) ? 1 : 0.12)
-    : 1;
+  // garder : infos trouvées par la recherche ou les filtres (null = toutes)
+  let garder: Set<string> | null = null, sujetsGardes = new Set<string>();
+  const majGardes = () => { sujetsGardes = new Set(); if (garder) for (const n of noeuds) if (n.info && n.suj && garder.has(n.id)) sujetsGardes.add(n.suj); };
+  const vis = (n: N) => {
+    if (sel) return n.id === sel || proches.has(n.id) ? 1 : 0.14;
+    let ok = true;
+    if (filtre) ok = n.info ? n.suj !== null && filtre.has(n.suj) : filtre.has(n.id);
+    if (ok && garder) ok = n.info ? garder.has(n.id) : sujetsGardes.has(n.id);
+    return ok ? 1 : 0.12;
+  };
 
   // ---------- Dessin ----------
   // Une petite sphère en relief par couleur, dessinée une fois puis recopiée (rapide même avec des milliers de points).
@@ -178,7 +185,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     for (let i = noeuds.length - 1; i >= 0 && reste > 0; i--) { // les plus proches d'abord
       const n = noeuds[i], a = vis(n);
       if (a < 0.5 || n.sx < -60 || n.sx > w + 60 || n.sy < 0 || n.sy > h) continue;
-      if (n.info && !(n.id === sel || proches.has(n.id) || nbInfos <= 30 || n.k > 1.7)) continue;
+      if (n.info && !(n.id === sel || proches.has(n.id) || nbInfos <= 30 || n.k > 1.7 || (garder && garder.size <= 30 && garder.has(n.id)))) continue;
       reste--;
       const rr = rayon(n);
       ctx.globalAlpha = n.info ? 0.85 : 1;
@@ -241,6 +248,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     donnees,
     selection,
     filtre(f: Set<string> | null) { filtre = f; },
+    garder(g: Set<string> | null) { garder = g; majGardes(); },
     mode(troisD: boolean) { cible = troisD ? 1 : 0; dernierGeste = performance.now(); },
     viser(id: string) { // centre la vue sur un point
       const n = noeuds.find((x) => x.id === id); if (!n) return;

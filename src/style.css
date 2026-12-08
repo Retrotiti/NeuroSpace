@@ -196,3 +196,28 @@ h1 b { color: var(--red); font-weight: 600; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .row button { flex: 1 1 130px; }
 .nuage { color: var(--red); border-color: var(--red-deep); }
+
+/* Recherche et filtres */
+.recherche { display: flex; align-items: center; gap: 8px; margin-top: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 0 4px 0 12px; }
+.recherche:focus-within { border-color: var(--blue); }
+.recherche > span { color: var(--blue); font-size: 18px; }
+.recherche input { border: 0; background: none; padding-left: 0; min-height: 46px; outline: none; }
+.recherche input::-webkit-search-cancel-button { filter: invert(1) opacity(.6); }
+.recherche button { flex: none; min-height: 40px; padding: 0 12px; border: 0; background: none; color: var(--mut); }
+.recherche button[aria-pressed="true"], .recherche button span { color: var(--blue); }
+:root[data-style="terminal"] .recherche { border-radius: 3px; background: #000; }
+:root[data-style="terminal"] .recherche > span { display: none; }
+:root[data-style="terminal"] .recherche::before { content: "["; color: var(--blue); }
+:root[data-style="terminal"] .recherche input { text-transform: uppercase; letter-spacing: .08em; }
+.filtres { display: grid; gap: 10px; padding: 10px 0 2px; }
+.filtres .choix { margin: 0 -14px; }
+.filtres .choix button { min-height: 40px; color: var(--mut); background: none; }
+.filtres .choix button[aria-pressed="true"] { color: var(--ink); border-color: var(--blue); background: var(--panel); }
+.lien-btn { justify-self: start; min-height: 40px; border: 0; background: none; color: var(--red); padding: 0; }
+mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(--ink); border-radius: 2px; padding: 0 1px; }
+.compte { margin: 4px 2px 8px; font-size: 12px; color: var(--blue); letter-spacing: var(--track); text-transform: var(--case); }
+.resultats { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; background: color-mix(in srgb, var(--bg) 88%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 6px; backdrop-filter: blur(6px); }
+.resultats button { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; text-align: left; border: 0; background: none; text-transform: none; letter-spacing: 0; font-size: 15px; }
+.resultats i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; box-shadow: 0 0 6px var(--c); }
+.resultats .plus { color: var(--mut); font-size: 12px; padding: 6px 10px; }
+:root[data-style="terminal"] .resultats { border-radius: 3px; }

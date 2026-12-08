@@ -10,7 +10,7 @@ import * as drive from "./drive";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.6.2 · drive";
+const VERSION = "v0.7 · recherche";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -37,6 +37,12 @@ let etat: Etat = store.vide();
 let liste: Liste = "toutes";
 let filtreSujet: string | null = null;
 let feuille: Feuille = null;
+// Recherche et filtres (étape 3)
+let recherche = "";
+let impMin = 0; // 0 = toutes, sinon importance minimale
+let periode = 0; // 0 = toujours, sinon nombre de jours
+let filtresOuverts = false;
+let resultatsMasques = false; // dans le cerveau, après avoir choisi un résultat
 
 // ---------- Cerveau ----------
 const memo = (k: string, d: string) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
@@ -55,6 +61,7 @@ function majCerveau() {
   if (selection && !etat.infos.some((i) => i.id === selection)) { selection = null; liaison = false; }
   cerveau.selection(selection);
   cerveau.filtre(filtreSujet && sujetDe(filtreSujet) ? descendants(filtreSujet) : null);
+  cerveau.garder(chercheActive() ? new Set(filtrer(etat.infos).map((r) => r.i.id)) : null);
 }
 function surTouche(t: { id: string; info: boolean } | null) {
   if (!t) { if (!liaison) selection = null; }
@@ -130,13 +137,64 @@ function creerSujet(nom: string, parentId: string | null, couleur?: string): str
 }
 
 // ---------- Listes ----------
+// ---------- Recherche : mots sans accents, tous obligatoires ; titre > sujet > texte ----------
+const mots = () => simple(recherche).split(/\s+/).filter(Boolean);
+const nbFiltres = () => (impMin ? 1 : 0) + (periode ? 1 : 0);
+const chercheActive = () => mots().length > 0 || nbFiltres() > 0;
+function filtrer(l: Info[]): { i: Info; score: number }[] {
+  const m = mots(), depuis = periode ? Date.now() - periode * 86400000 : 0;
+  const r: { i: Info; score: number }[] = [];
+  for (const i of l) {
+    if (impMin && i.importance < impMin) continue;
+    if (depuis && Math.max(i.creeLe, i.consulteLe, i.modifieLe) < depuis) continue;
+    let score = 0;
+    if (m.length) {
+      const t = simple(i.titre), s = simple(sujetDe(i.sujetId)?.nom ?? ""), x = simple(i.texte);
+      for (const mot of m) {
+        if (t.includes(mot)) score += t.startsWith(mot) ? 6 : 4;
+        else if (s.includes(mot)) score += 2;
+        else if (x.includes(mot)) score += 1;
+        else { score = -1; break; }
+      }
+      if (score < 0) continue;
+    }
+    r.push({ i, score: score + i.importance * 0.1 });
+  }
+  return r;
+}
 function visibles(): Info[] {
   let l = etat.infos;
   if (liste === "favoris") l = l.filter((i) => i.favori);
   if (liste === "organiser") l = l.filter(sansSujet);
   else if (filtreSujet) { const ids = descendants(filtreSujet); l = l.filter((i) => i.sujetId && ids.has(i.sujetId)); }
-  if (liste === "recentes") return [...l].sort((a, b) => b.consulteLe - a.consulteLe).slice(0, 30);
-  return [...l].sort((a, b) => b.modifieLe - a.modifieLe);
+  const r = filtrer(l);
+  if (mots().length) return r.sort((a, b) => b.score - a.score || b.i.modifieLe - a.i.modifieLe).map((x) => x.i);
+  const res = r.map((x) => x.i);
+  if (liste === "recentes") return res.sort((a, b) => b.consulteLe - a.consulteLe).slice(0, 30);
+  return res.sort((a, b) => b.modifieLe - a.modifieLe);
+}
+// Met en valeur les mots trouvés, accents compris (« heritage » surligne « héritage »).
+function surligner(t: string, m = mots()): string {
+  if (!m.length) return esc(t);
+  let norm = ""; const pos: number[] = [];
+  for (let k = 0; k < t.length; k++) for (const ch of simple(t[k])) { norm += ch; pos.push(k); }
+  const marque = new Array<boolean>(t.length).fill(false);
+  for (const mot of m) for (let i = norm.indexOf(mot); i >= 0; i = norm.indexOf(mot, i + mot.length)) for (let j = i; j < i + mot.length; j++) marque[pos[j]] = true;
+  let out = "", dans = false;
+  for (let k = 0; k < t.length; k++) {
+    if (marque[k] !== dans) { out += marque[k] ? "<mark>" : "</mark>"; dans = marque[k]; }
+    out += esc(t[k]);
+  }
+  return out + (dans ? "</mark>" : "");
+}
+// Extrait du texte autour du premier mot trouvé.
+function extrait(t: string): string {
+  const m = mots(), n = simple(t);
+  let p = -1;
+  for (const mot of m) { const i = n.indexOf(mot); if (i >= 0 && (p < 0 || i < p)) p = i; }
+  if (p < 60) return surligner(t.slice(0, 160), m);
+  const debut = t.lastIndexOf(" ", p - 40) + 1 || p - 40;
+  return "…" + surligner(t.slice(debut, debut + 160), m);
 }
 const jour = (t: number) => {
   const d = new Date(t), n = new Date();
@@ -153,7 +211,14 @@ function synchro(): { cls: string; texte: string } {
 }
 
 // ---------- Écran principal ----------
+// Si l'écran est redessiné pendant la frappe (synchro…), on rend le clavier et le curseur au champ de recherche.
 function rendre() {
+  const actif = document.activeElement as HTMLInputElement | null;
+  const garde = actif?.id === "q" ? { debut: actif.selectionStart, fin: actif.selectionEnd } : null;
+  rendreBrut();
+  if (garde) { const q = $<HTMLInputElement>("q"); if (q) { q.focus(); try { q.setSelectionRange(garde.debut, garde.fin); } catch { /* rien */ } } }
+}
+function rendreBrut() {
   arrierePlan.activer(!compte);
   majCerveau();
   const enCerveau = !!compte && vue === "cerveau";
@@ -177,6 +242,16 @@ function rendre() {
       ${enCerveau ? "" : `<nav class="defile onglets" aria-label="Listes">
         ${onglet("toutes", "Toutes", nb.toutes)}${onglet("recentes", "Récentes")}${onglet("favoris", "Favoris", nb.favoris)}${onglet("organiser", "À organiser", nb.organiser)}
       </nav>`}
+      <form class="recherche" id="f-q" role="search">
+        <span aria-hidden="true">⌕</span>
+        <input id="q" type="search" value="${esc(recherche)}" placeholder="Rechercher…" autocomplete="off" enterkeyhint="search" aria-label="Rechercher">
+        <button type="button" data-act="filtres" aria-pressed="${filtresOuverts}" aria-expanded="${filtresOuverts}">Filtres${nbFiltres() ? ` <span>${nbFiltres()}</span>` : ""}</button>
+      </form>
+      ${filtresOuverts ? `<div class="filtres">
+        <div class="etiquette">Importance minimale<div class="defile choix">${[0, 2, 3, 4, 5].map((n) => `<button data-act="imp" data-v="${n}" aria-pressed="${impMin === n}">${n ? `${n} et +` : "Toutes"}</button>`).join("")}</div></div>
+        <div class="etiquette">Créée ou consultée<div class="defile choix">${([[0, "Toujours"], [1, "Aujourd'hui"], [7, "7 jours"], [30, "30 jours"], [365, "1 an"]] as [number, string][]).map(([n, t]) => `<button data-act="periode" data-v="${n}" aria-pressed="${periode === n}">${t}</button>`).join("")}</div></div>
+        ${nbFiltres() || recherche ? `<button class="lien-btn" data-act="raz">Tout effacer</button>` : ""}
+      </div>` : ""}
       <div class="defile puces" aria-label="Sujets">
         ${arbre().map(({ s, niv }) => `<button data-act="sujet" data-id="${s.id}" aria-pressed="${filtreSujet === s.id && (enCerveau || liste !== "organiser")}" style="--c:${esc(s.couleur)}"><i></i>${niv ? "› " : ""}${esc(s.nom)}</button>`).join("")}
         <button data-act="sujets" class="gerer">${etat.sujets.length ? "Gérer" : "+ Créer un sujet"}</button>
@@ -201,9 +276,8 @@ function rendre() {
           <button class="rond" data-act="deselect" aria-label="Fermer">✕</button>
         </div></section>`;
     }
-    const term = lireStyle() === "terminal";
     app.innerHTML = `${tete}
-      <p class="bandeau"><b>${term ? "Mode mémoire spatiale" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} info${etat.infos.length > 1 ? "s" : ""} · ${nbLiens()} lien${nbLiens() > 1 ? "s" : ""}</span></p>
+      <div id="zone">${htmlZoneCerveau()}</div>
       ${etat.pret && !etat.infos.length ? `<p class="vide">${vide}</p>` : ""}
       <div class="outils">
         <button data-act="dim" aria-label="Basculer entre 2D et 3D">${troisD ? "3D" : "2D"}</button>
@@ -212,25 +286,58 @@ function rendre() {
     return;
   }
 
-  const l = visibles();
-  const videTexte = !etat.pret ? "Chargement…"
-    : etat.infos.length === 0 ? vide
-    : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
-    : "Aucune info ici.";
-  app.innerHTML = `${tete}
-    ${l.length ? `<ul class="infos">${l.map((i) => {
-      const s = sujetDe(i.sujetId);
-      return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
-        <button class="corps" data-act="ouvrir" data-id="${i.id}">
-          <span class="t">${esc(i.titre)}</span>
-          ${i.texte ? `<span class="x">${esc(i.texte.slice(0, 160))}</span>` : ""}
-          <span class="m">${s ? esc(s.nom) : "À organiser"} ${points(i.importance)} ${jour(liste === "recentes" ? i.consulteLe : i.modifieLe)}</span>
-        </button>
-        <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
-      </li>`;
-    }).join("")}</ul>` : `<p class="vide">${videTexte}</p>`}
-    ${plus}`;
+  app.innerHTML = `${tete}<div id="zone">${htmlZoneListe()}</div>${plus}`;
 }
+
+// Zones mises à jour seules pendant la frappe (le champ de recherche garde le clavier ouvert).
+function htmlZoneListe(): string {
+  const l = visibles();
+  if (!l.length) {
+    const t = !etat.pret ? "Chargement…"
+      : etat.infos.length === 0 ? "Ton cerveau est vide pour l'instant.<br>Appuie sur + pour noter ta première info."
+      : chercheActive() ? "Aucune info ne correspond.<br>Essaie un autre mot ou retire un filtre."
+      : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
+      : "Aucune info ici.";
+    return `<p class="vide">${t}</p>`;
+  }
+  const m = mots();
+  return `${chercheActive() ? `<p class="compte">${l.length} résultat${l.length > 1 ? "s" : ""}</p>` : ""}<ul class="infos">${l.map((i) => {
+    const s = sujetDe(i.sujetId);
+    return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
+      <button class="corps" data-act="ouvrir" data-id="${i.id}">
+        <span class="t">${surligner(i.titre, m)}</span>
+        ${i.texte ? `<span class="x">${extrait(i.texte)}</span>` : ""}
+        <span class="m">${s ? surligner(s.nom, m) : "À organiser"} ${points(i.importance)} ${jour(liste === "recentes" ? i.consulteLe : i.modifieLe)}</span>
+      </button>
+      <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
+    </li>`;
+  }).join("")}</ul>`;
+}
+function htmlZoneCerveau(): string {
+  const term = lireStyle() === "terminal", n = nbLiens();
+  if (!chercheActive()) return `<p class="bandeau"><b>${term ? "Mode mémoire spatiale" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} info${etat.infos.length > 1 ? "s" : ""} · ${n} lien${n > 1 ? "s" : ""}</span></p>`;
+  const r = filtrer(etat.infos).sort((a, b) => b.score - a.score || b.i.modifieLe - a.i.modifieLe);
+  return `<p class="bandeau"><b>${term ? "Recherche" : "Recherche"}</b><span>${r.length} résultat${r.length > 1 ? "s" : ""} allumé${r.length > 1 ? "s" : ""}</span></p>
+    ${resultatsMasques || !mots().length || !r.length ? "" : `<ul class="resultats">${r.slice(0, 6).map(({ i }) =>
+      `<li><button data-act="aller" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i><span>${surligner(i.titre)}</span></button></li>`).join("")}
+      ${r.length > 6 ? `<li class="plus">+ ${r.length - 6} autre${r.length - 6 > 1 ? "s" : ""} dans le cerveau</li>` : ""}</ul>`}`;
+}
+function majZone() {
+  const z = $("zone");
+  if (!z) return;
+  z.innerHTML = vue === "cerveau" ? htmlZoneCerveau() : htmlZoneListe();
+  majCerveau();
+}
+document.addEventListener("input", (e) => {
+  if ((e.target as HTMLElement).id !== "q") return;
+  recherche = (e.target as HTMLInputElement).value; resultatsMasques = false; selection = null; liaison = false;
+  const carte = app.querySelector(".carte"); if (carte) carte.remove();
+  majZone();
+});
+document.addEventListener("submit", (e) => {
+  if ((e.target as HTMLElement).id !== "f-q") return;
+  e.preventDefault(); $<HTMLInputElement>("q").blur();
+});
 
 function rendreConnexion() {
   const st = lireStyle();
@@ -579,6 +686,11 @@ function agir(act: string, el: HTMLElement) {
     case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
     case "dim": troisD = !troisD; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); rendre(); break;
     case "recentrer": cerveau.recentrer(); break;
+    case "filtres": filtresOuverts = !filtresOuverts; rendre(); break;
+    case "imp": impMin = Number(v); rendre(); break;
+    case "periode": periode = Number(v); rendre(); break;
+    case "raz": recherche = ""; impMin = 0; periode = 0; resultatsMasques = false; rendre(); break;
+    case "aller": selection = id; liaison = false; resultatsMasques = true; filtresOuverts = false; cerveau.viser(id); $<HTMLInputElement>("q")?.blur(); rendre(); break;
     case "relier": liaison = !liaison; rendre(); break;
     case "deselect": selection = null; liaison = false; rendre(); break;
     case "choisir-lien": $("choix").hidden = false; remplirChoix(); $("l-rech").focus(); break;

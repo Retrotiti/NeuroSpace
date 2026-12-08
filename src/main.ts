@@ -11,7 +11,7 @@ import * as coffre from "./coffre";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.8 · infos cachées";
+const VERSION = "v0.9 · noter vite";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -27,7 +27,7 @@ poserStyle(lireStyle());
 type Liste = "toutes" | "recentes" | "favoris" | "organiser";
 type Feuille =
   | null
-  | { type: "info"; id: string | null; importance: number; favori: boolean; cachee: boolean; supprimee: boolean }
+  | { type: "info"; id: string | null; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string } }
   | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
@@ -368,6 +368,7 @@ function ouvrir(f: Exclude<Feuille, null>) {
 const fermer = () => { if (feuille) history.back(); }; // le retour Android ferme aussi la feuille
 window.addEventListener("popstate", () => {
   if (!feuille) return;
+  arreterDictee();
   if (feuille.type === "info" && !feuille.supprimee) enregistrerInfo(feuille);
   feuille = null;
   if (verrouApres) { verrouApres = false; verrouillerTout(); }
@@ -393,8 +394,11 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
   const o = f.id ? etat.infos.find((i) => i.id === f.id) : undefined;
   const sujetChoisi = o ? (sujetDe(o.sujetId)?.id ?? "") : (filtreSujet ?? "");
   return `<div class="champs">
-    <label>Titre<input id="f-titre" maxlength="200" autocomplete="off" enterkeyhint="next" value="${esc(o?.titre ?? "")}" placeholder="Ce que tu veux retenir"></label>
-    <label>Texte<textarea id="f-texte" rows="7" placeholder="Détails (facultatif)">${esc(o?.texte ?? "")}</textarea></label>
+    <label>Titre<input id="f-titre" maxlength="200" autocomplete="off" enterkeyhint="next" value="${esc(o?.titre ?? f.brouillon?.titre ?? "")}" placeholder="Ce que tu veux retenir"></label>
+    <div class="etiquette">Texte
+      <div class="dicte"><textarea id="f-texte" rows="7" placeholder="Détails (facultatif)" aria-label="Texte">${esc(o?.texte ?? f.brouillon?.texte ?? "")}</textarea>
+      <button class="rond micro" type="button" data-act="dicter" data-cible="f-texte" aria-pressed="false" aria-label="Dicter le texte">🎤</button></div>
+    </div>
     <label>Sujet<select id="f-sujet">
       <option value="">À organiser (aucun sujet)</option>
       ${arbre().map(({ s, niv }) => `<option value="${s.id}" ${s.id === sujetChoisi ? "selected" : ""}>${"— ".repeat(niv)}${esc(s.nom)}</option>`).join("")}
@@ -576,7 +580,7 @@ function executer(brut: string) {
 }
 function htmlConsole(): string {
   return `<div class="champs console">
-    <form id="f-cmd" class="invite"><span>&gt;</span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="commande…" aria-label="Commande"></form>
+    <form id="f-cmd" class="invite"><span>&gt;</span><input id="cmd" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="commande…" aria-label="Commande"><button class="micro" type="button" data-act="dicter" data-cible="cmd" aria-pressed="false" aria-label="Dicter une commande">🎤</button></form>
     <div id="journal" class="journal" aria-live="polite">${journal.join("")}</div>
     <ul class="cmds">${COMMANDES.map(([c, d]) => `<li><button data-act="cmd" data-v="${c.split(" ")[0]}" data-arg="${c.includes("<") ? 1 : 0}"><code>${esc(c)}</code><span>${d}</span></button></li>`).join("")}</ul>
   </div>`;
@@ -777,6 +781,69 @@ document.addEventListener("submit", async (e) => {
   }
 });
 
+// ---------- Dictée vocale (reconnaissance de Chrome, en français) ----------
+const Reco = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+let dictee: { r: any; actif: boolean; bouton: HTMLElement | null } | null = null;
+function arreterDictee() {
+  if (!dictee) return;
+  dictee.actif = false; dictee.bouton?.setAttribute("aria-pressed", "false");
+  try { dictee.r.stop(); } catch { /* déjà arrêtée */ }
+  dictee = null;
+}
+// Phrase par phrase : on relance l'écoute à chaque fin tant que le bouton est actif
+// (le mode continu de Chrome sur Android répète les phrases).
+function dicter(cible: HTMLInputElement | HTMLTextAreaElement, bouton: HTMLElement | null) {
+  if (!Reco) { toast("Dictée indisponible sur ce navigateur"); return; }
+  if (dictee) { arreterDictee(); return; }
+  const commande = cible.id === "cmd";
+  const d = { r: new Reco(), actif: true, bouton };
+  dictee = d;
+  bouton?.setAttribute("aria-pressed", "true");
+  let base = "";
+  d.r.lang = "fr-FR"; d.r.interimResults = true; d.r.continuous = false; d.r.maxAlternatives = 1;
+  d.r.onstart = () => { base = cible.value && !commande ? cible.value.replace(/\s*$/, " ") : ""; };
+  d.r.onresult = (e: any) => {
+    let texte = "";
+    for (let k = 0; k < e.results.length; k++) texte += e.results[k][0].transcript;
+    if (!commande && texte) texte = texte[0].toUpperCase() + texte.slice(1);
+    cible.value = base + texte;
+    if (commande && e.results[e.results.length - 1].isFinal) { arreterDictee(); lancerCommande(cible.value.toLowerCase()); }
+  };
+  d.r.onerror = (e: any) => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    toast(e.error === "not-allowed" ? "Micro refusé : autorise-le pour NeuroSpace" : e.error === "network" ? "La dictée a besoin du réseau" : "Dictée interrompue");
+    if (dictee === d) arreterDictee();
+  };
+  d.r.onend = () => { if (d.actif && dictee === d) { try { d.r.start(); } catch { arreterDictee(); } } };
+  try { d.r.start(); } catch { arreterDictee(); toast("Appuie sur 🎤 pour dicter"); }
+}
+
+// ---------- Partage et raccourcis d'icône ----------
+const demarrage = new URLSearchParams(location.search);
+let actionDemarrage: string | null = demarrage.get("action") || (["titre", "texte", "lien"].some((k) => demarrage.get(k)) ? "partage" : null);
+if (actionDemarrage) history.replaceState(history.state, "", location.pathname + (store.DEMO ? "?demo" : ""));
+function brouillonPartage(): { titre: string; texte: string } {
+  const titre = (demarrage.get("titre") || "").trim(), texte = (demarrage.get("texte") || "").trim(), lien = (demarrage.get("lien") || "").trim();
+  const urls = [lien, ...(texte.match(/https?:\/\/\S+/g) || [])].filter(Boolean);
+  const sansLien = texte.replace(/https?:\/\/\S+/g, "").trim();
+  let t = titre || sansLien.split("\n")[0].slice(0, 80);
+  if (!t && urls[0]) { try { t = new URL(urls[0]).hostname.replace(/^www\./, ""); } catch { t = urls[0].slice(0, 80); } }
+  const corps = [sansLien && sansLien !== t ? sansLien : "", ...new Set(urls)].filter(Boolean).join("\n");
+  return { titre: t, texte: corps };
+}
+function lancerActionDemarrage() {
+  const a = actionDemarrage;
+  if (!a || !compte || !etat.pret) return;
+  actionDemarrage = null;
+  const nouvelle = (brouillon?: { titre: string; texte: string }) =>
+    ouvrir({ type: "info", id: null, importance: 3, favori: false, cachee: false, supprimee: false, brouillon });
+  if (a === "partage") { nouvelle(brouillonPartage()); toast("Partagé vers NeuroSpace : vérifie et enregistre"); }
+  else if (a === "nouvelle") { nouvelle(); $("f-titre")?.focus(); }
+  else if (a === "dicter") { nouvelle(); const c = $<HTMLTextAreaElement>("f-texte"); if (c) dicter(c, feuilleEl.querySelector<HTMLElement>('[data-cible="f-texte"]')); }
+  else if (a === "console") ouvrir({ type: "console" });
+  else if (a === "chercher") { vue = "liste"; noter("ns.vue", vue); rendre(); $("q")?.focus(); }
+}
+
 function htmlReglages(): string {
   const sy = synchro(), h = sante();
   return `<div class="champs">
@@ -826,6 +893,7 @@ function agir(act: string, el: HTMLElement) {
     case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
     case "dim": troisD = !troisD; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); rendre(); break;
     case "recentrer": cerveau.recentrer(); break;
+    case "dicter": { const c = $<HTMLInputElement>(el.dataset.cible || ""); if (c) dicter(c, el); break; }
     case "filtres": filtresOuverts = !filtresOuverts; rendre(); break;
     case "imp": impMin = Number(v); rendre(); break;
     case "periode": periode = Number(v); rendre(); break;
@@ -922,7 +990,7 @@ function surDonnees(e: Etat) {
   rendre();
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
-  if (e.pret) planifierCopie();
+  if (e.pret) { planifierCopie(); lancerActionDemarrage(); }
 }
 function entrer(c: typeof compte) {
   compte = c; authPret = true; connexionEnCours = false;

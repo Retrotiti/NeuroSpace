@@ -221,3 +221,13 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 .resultats i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); flex: none; box-shadow: 0 0 6px var(--c); }
 .resultats .plus { color: var(--mut); font-size: 12px; padding: 6px 10px; }
 :root[data-style="terminal"] .resultats { border-radius: 3px; }
+
+/* Dictée */
+.dicte { position: relative; }
+.dicte textarea { padding-right: 58px; }
+.dicte .micro { position: absolute; right: 6px; bottom: 6px; }
+.micro { font-size: 18px; }
+.micro[aria-pressed="true"] { background: var(--red); border-color: var(--red); color: #fff; animation: ecoute 1.2s ease-in-out infinite; }
+@keyframes ecoute { 50% { box-shadow: 0 0 0 8px #e0322b33; } }
+.invite .micro { flex: none; min-height: 40px; width: 44px; padding: 0; border: 0; background: none; }
+.invite .micro[aria-pressed="true"] { background: var(--red); }

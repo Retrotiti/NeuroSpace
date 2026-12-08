@@ -8,10 +8,11 @@ import { fond } from "./background";
 import { creerCerveau } from "./brain";
 import * as drive from "./drive";
 import * as coffre from "./coffre";
+import * as riche from "./texte";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.9 · noter vite";
+const VERSION = "v0.10 · texte enrichi";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -27,7 +28,7 @@ poserStyle(lireStyle());
 type Liste = "toutes" | "recentes" | "favoris" | "organiser";
 type Feuille =
   | null
-  | { type: "info"; id: string | null; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string } }
+  | { type: "info"; id: string | null; mode: "lecture" | "ecriture"; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string } }
   | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
@@ -272,7 +273,7 @@ function rendreBrut() {
       carte = `<section class="carte" style="--c:${s ? esc(s.couleur) : "var(--line)"}">
         ${liaison
           ? `<p class="t">Relier « ${esc(sel.titre)} »</p><p class="x">Touche une autre info dans le cerveau pour la relier ou la délier.</p>`
-          : `<p class="t">${esc(sel.titre)}</p>${sel.texte ? `<p class="x">${esc(sel.texte.slice(0, 160))}</p>` : ""}
+          : `<p class="t">${esc(sel.titre)}</p>${sel.texte ? `<p class="x">${esc(riche.simplifier(sel.texte).slice(0, 160))}</p>` : ""}
              <p class="m">${s ? esc(s.nom) : "À organiser"} ${points(sel.importance)} ${nv} lien${nv > 1 ? "s" : ""}</p>`}
         <div class="ligne">
           <button class="primaire" data-act="ouvrir" data-id="${sel.id}">Ouvrir</button>
@@ -310,7 +311,7 @@ function htmlZoneListe(): string {
     return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
       <button class="corps" data-act="ouvrir" data-id="${i.id}">
         <span class="t">${surligner(i.titre, m)}</span>
-        ${i.texte ? `<span class="x">${extrait(i.texte)}</span>` : ""}
+        ${i.texte ? `<span class="x">${extrait(riche.simplifier(i.texte))}</span>` : ""}
         <span class="m">${s ? surligner(s.nom, m) : "À organiser"} ${points(i.importance)} ${jour(liste === "recentes" ? i.consulteLe : i.modifieLe)}</span>
       </button>
       <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
@@ -369,7 +370,7 @@ const fermer = () => { if (feuille) history.back(); }; // le retour Android ferm
 window.addEventListener("popstate", () => {
   if (!feuille) return;
   arreterDictee();
-  if (feuille.type === "info" && !feuille.supprimee) enregistrerInfo(feuille);
+  if (feuille.type === "info" && feuille.mode === "ecriture" && !feuille.supprimee) enregistrerInfo(feuille);
   feuille = null;
   if (verrouApres) { verrouApres = false; verrouillerTout(); }
   rendreFeuille();
@@ -382,7 +383,11 @@ function rendreFeuille() {
   document.body.classList.toggle("fige", !!feuille);
   if (!feuille) { feuilleEl.innerHTML = ""; return; }
   const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
-  if (feuille.type === "info") feuilleEl.innerHTML = tete(feuille.id ? "Info" : "Nouvelle info") + htmlInfo(feuille);
+  if (feuille.type === "info") {
+    const fid = feuille.id, o = fid ? etat.infos.find((i) => i.id === fid) : undefined;
+    if (feuille.id && !o) { toast("Cette info n'existe plus"); fermer(); return; }
+    feuilleEl.innerHTML = tete(!feuille.id ? "Nouvelle info" : feuille.mode === "lecture" ? "Info" : "Modifier") + (feuille.mode === "lecture" && o ? htmlLecture(o) : htmlInfo(feuille));
+  }
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
   else if (feuille.type === "verrou") feuilleEl.innerHTML = tete("Info cachée") + `<div class="champs"><p class="msg">Cette info est chiffrée. Déverrouille tes infos cachées pour la lire.</p>${htmlDeverrouiller()}</div>`;
   else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Console neuronale") + htmlConsole(); defilerJournal(); return; }
@@ -396,8 +401,17 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
   return `<div class="champs">
     <label>Titre<input id="f-titre" maxlength="200" autocomplete="off" enterkeyhint="next" value="${esc(o?.titre ?? f.brouillon?.titre ?? "")}" placeholder="Ce que tu veux retenir"></label>
     <div class="etiquette">Texte
-      <div class="dicte"><textarea id="f-texte" rows="7" placeholder="Détails (facultatif)" aria-label="Texte">${esc(o?.texte ?? f.brouillon?.texte ?? "")}</textarea>
+      <div class="barre-texte" role="toolbar" aria-label="Mise en forme">
+        <button type="button" data-garde data-act="fmt" data-v="gras" aria-label="Gras"><b>G</b></button>
+        <button type="button" data-garde data-act="fmt" data-v="liste" aria-label="Liste">•≡</button>
+        <button type="button" data-garde data-act="fmt" data-v="case" aria-label="Case à cocher">☐</button>
+        <button type="button" data-garde data-act="fmt" data-v="titre" aria-label="Titre">T</button>
+        <button type="button" data-garde data-act="fmt" data-v="lien" aria-label="Lien web">🔗</button>
+        <button type="button" data-garde data-act="fmt" data-v="interne" aria-label="Lien vers une info">[[ ]]</button>
+      </div>
+      <div class="dicte"><textarea id="f-texte" rows="8" placeholder="Détails (facultatif) — tape [[ pour citer une autre info" aria-label="Texte">${esc(o?.texte ?? f.brouillon?.texte ?? "")}</textarea>
       <button class="rond micro" type="button" data-act="dicter" data-cible="f-texte" aria-pressed="false" aria-label="Dicter le texte">🎤</button></div>
+      <div id="sugg" class="sugg" hidden></div>
     </div>
     <label>Sujet<select id="f-sujet">
       <option value="">À organiser (aucun sujet)</option>
@@ -411,7 +425,7 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
     <button class="bascule" data-act="ed-favori" aria-pressed="${f.favori}">★ Favori</button>
     <button class="bascule" id="b-cachee" data-act="ed-cachee" aria-pressed="${f.cachee}">🔒 Info cachée (chiffrée)</button>
     <div id="dv-inline" hidden><p class="msg">Déverrouille d'abord tes infos cachées :</p>${htmlDeverrouiller()}</div>
-    <button class="primaire" data-act="fermer">Enregistrer</button>
+    <button class="primaire" data-act="enregistrer">Enregistrer</button>
     ${o ? `<div class="etiquette">Liens avec d'autres infos<div id="liens">${htmlLiens(o.id)}</div></div>
       <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
       <button class="danger" data-act="demander-suppr">Supprimer cette info</button>
@@ -419,6 +433,67 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
         <div class="ligne"><button class="danger plein" data-act="suppr-info">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
   </div>`;
 }
+
+// ---------- Lecture d'une info (texte mis en forme, liens, cases à cocher) ----------
+function resoudre(titre: string): riche.Cible {
+  const q = simple(titre.trim());
+  const i = etat.infos.find((x) => simple(x.titre.trim()) === q && !(x.cachee && !clair.has(x.id)));
+  return i ? { id: i.id, titre: i.titre } : null;
+}
+function htmlLecture(o: Info): string {
+  const s = sujetDe(o.sujetId), v = voisins(o.id);
+  return `<article class="lecture" style="--c:${s ? esc(s.couleur) : "var(--line)"}">
+    <h3 class="l-titre">${o.cachee ? "🔒 " : ""}${esc(o.titre)}</h3>
+    <p class="l-meta">${s ? `<span class="pastille"><i></i>${esc(s.nom)}</span>` : "À organiser"} ${points(o.importance)}
+      <button class="etoile" data-act="lire-favori" aria-pressed="${o.favori}" aria-label="Favori">${o.favori ? "★" : "☆"}</button></p>
+    <div class="riche">${o.texte ? riche.enHtml(o.texte, resoudre) : `<p class="msg">Pas de texte pour l'instant.</p>`}</div>
+    ${v.length ? `<div class="etiquette">Liée à<div class="chips">${v.map((i) => `<button data-act="ouvrir-lien" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>${esc(i.titre)}</button>`).join("")}</div></div>` : ""}
+    <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
+    <button class="primaire" data-act="modifier">✎ Modifier</button>
+  </article>`;
+}
+function rafraichirLecture() {
+  const y = feuilleEl.scrollTop;
+  rendreFeuille();
+  feuilleEl.scrollTop = y;
+}
+// Enregistre un nouveau texte (case cochée) sans passer par l'éditeur ; rechiffre si l'info est cachée.
+function sauverTexte(o: Info, texte: string) {
+  const t = Date.now();
+  if (!o.cachee) { store.majInfo(o.id, { texte, modifieLe: t }); return; }
+  coffre.chiffrer(o.id, o.titre, texte)
+    .then((ch) => { clair.set(o.id, { chiffre: ch, titre: o.titre, texte }); store.majInfo(o.id, { chiffre: ch, modifieLe: t }); })
+    .catch(() => toast("Coffre verrouillé : case non enregistrée"));
+}
+// Suggestions de titres quand on tape [[ dans le texte.
+function suggestions() {
+  const ta = $<HTMLTextAreaElement>("f-texte"), box = $("sugg");
+  if (!ta || !box || feuille?.type !== "info") return;
+  const m = ta.value.slice(0, ta.selectionStart).match(/\[\[([^\]\n|]*)$/);
+  if (!m) { box.hidden = true; return; }
+  const q = simple(m[1].trim()), moi = feuille.id;
+  const l = etat.infos.filter((i) => i.id !== moi && !(i.cachee && !clair.has(i.id)) && simple(i.titre).includes(q))
+    .sort((a, b) => Number(simple(b.titre).startsWith(q)) - Number(simple(a.titre).startsWith(q)) || b.modifieLe - a.modifieLe).slice(0, 6);
+  box.innerHTML = l.map((i) => `<button type="button" data-garde data-act="sugg" data-titre="${esc(i.titre)}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>${surligner(i.titre, q ? [q] : [])}</button>`).join("")
+    || (q ? `<p class="msg">Aucune info « ${esc(m[1].trim())} » : le lien proposera de la créer.</p>` : "");
+  box.hidden = !box.innerHTML;
+}
+function insererSuggestion(titre: string) {
+  const ta = $<HTMLTextAreaElement>("f-texte"); if (!ta) return;
+  const pos = ta.selectionStart, m = ta.value.slice(0, pos).match(/\[\[([^\]\n|]*)$/);
+  if (!m) return;
+  const fin = ta.value.slice(pos).startsWith("]]") ? pos + 2 : pos;
+  ta.setRangeText(titre + "]]", pos - m[1].length, fin, "end");
+  ta.focus(); $("sugg").hidden = true;
+}
+// Les boutons de mise en forme ne doivent pas fermer le clavier.
+for (const ev of ["pointerdown", "mousedown"]) document.addEventListener(ev, (e) => { if ((e.target as Element).closest?.("[data-garde]")) e.preventDefault(); });
+document.addEventListener("input", (e) => { if ((e.target as HTMLElement).id === "f-texte") suggestions(); });
+document.addEventListener("keydown", (e) => {
+  const ta = e.target as HTMLTextAreaElement;
+  if (ta.id !== "f-texte" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  if (riche.entreeListe(ta)) e.preventDefault();
+});
 
 function htmlLiens(id: string): string {
   return `${voisins(id).map((i) => `<div class="lien"><span>${esc(i.titre)}</span><button class="rond" data-act="delier" data-id="${i.id}" aria-label="Retirer le lien">✕</button></div>`).join("")}
@@ -444,17 +519,22 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     coffre.chiffrer(id, titre, texte)
       .then((ch) => { clair.set(id, { chiffre: ch, titre, texte }); ecrire(ch); })
       .catch(() => toast("Coffre verrouillé : modification non enregistrée"));
+  // Chaque [[Titre]] cité dans le texte devient une synapse dans le cerveau (on n'en retire jamais automatiquement).
+  const cites = (moi: string) => riche.titresCites(texte).map((t) => resoudre(t)?.id).filter((x): x is string => !!x && x !== moi);
+  const unir = (a: string[], b: string[]) => [...new Set([...a, ...b])];
   if (!f.id) {
-    const titre = titreSaisi || texte.split("\n")[0].slice(0, 80);
+    const titre = titreSaisi || riche.simplifier(texte).split("\n")[0].slice(0, 80);
     if (!titre) return; // rien de saisi
-    const info: Info = { id: store.nouvelId("infos"), titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    const id = store.nouvelId("infos");
+    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
     if (f.cachee) cacher(info.id, titre, (ch) => store.ecrireInfo({ ...info, titre: "", texte: "", cachee: true, chiffre: ch }));
     else store.ecrireInfo(info);
     toast(f.cachee ? "Info cachée enregistrée" : "Info enregistrée");
   } else if (o) {
     const titre = titreSaisi || o.titre;
-    if (titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
-      const meta = { sujetId, importance: f.importance, favori: f.favori, modifieLe: t };
+    const liens = unir(o.liens, cites(o.id));
+    if (liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
+      const meta = { sujetId, importance: f.importance, favori: f.favori, liens, modifieLe: t };
       if (f.cachee) cacher(o.id, titre, (ch) => store.majInfo(o.id, { ...meta, titre: "", texte: "", cachee: true, chiffre: ch }));
       else { clair.delete(o.id); store.majInfo(o.id, { ...meta, titre, texte, cachee: false, chiffre: null }); }
       toast("Modifications enregistrées");
@@ -684,7 +764,7 @@ function dechiffrerTout(): Promise<void> {
 function armerVerrou() {
   clearTimeout(minuterieVerrou);
   if (coffre.ouvert()) minuterieVerrou = window.setTimeout(() => {
-    if (feuille?.type === "info" && feuille.cachee) armerVerrou(); // jamais pendant l'écriture d'une info cachée
+    if (feuille?.type === "info" && feuille.cachee && feuille.mode === "ecriture") armerVerrou(); // jamais pendant l'écriture d'une info cachée
     else verrouillerTout();
   }, 120_000);
 }
@@ -709,7 +789,7 @@ function ouvrirInfo(id: string) {
     if (!coffre.ouvert()) { ouvrir({ type: "verrou", ensuite: id }); return; }
     if (!clair.has(id)) { toast("Info illisible avec cette clé"); return; }
   }
-  ouvrir({ type: "info", id, importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false });
+  ouvrir({ type: "info", id, mode: "lecture", importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false });
   store.majInfo(id, { consulteLe: Date.now() });
 }
 function htmlDeverrouiller(): string {
@@ -836,7 +916,7 @@ function lancerActionDemarrage() {
   if (!a || !compte || !etat.pret) return;
   actionDemarrage = null;
   const nouvelle = (brouillon?: { titre: string; texte: string }) =>
-    ouvrir({ type: "info", id: null, importance: 3, favori: false, cachee: false, supprimee: false, brouillon });
+    ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon });
   if (a === "partage") { nouvelle(brouillonPartage()); toast("Partagé vers NeuroSpace : vérifie et enregistre"); }
   else if (a === "nouvelle") { nouvelle(); $("f-titre")?.focus(); }
   else if (a === "dicter") { nouvelle(); const c = $<HTMLTextAreaElement>("f-texte"); if (c) dicter(c, feuilleEl.querySelector<HTMLElement>('[data-cible="f-texte"]')); }
@@ -887,12 +967,33 @@ function agir(act: string, el: HTMLElement) {
     case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
     case "sujet": filtreSujet = filtreSujet === id && liste !== "organiser" ? null : id; if (liste === "organiser") liste = "toutes"; rendre(); break;
     case "favori": { const i = etat.infos.find((x) => x.id === id); if (i) store.majInfo(id, { favori: !i.favori }); break; }
-    case "nouvelle": ouvrir({ type: "info", id: null, importance: 3, favori: false, cachee: false, supprimee: false }); $("f-titre")?.focus(); break;
+    case "nouvelle": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false }); $("f-titre")?.focus(); break;
     case "ouvrir": ouvrirInfo(id); break;
     case "fermer": fermer(); break;
     case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
     case "dim": troisD = !troisD; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); rendre(); break;
     case "recentrer": cerveau.recentrer(); break;
+    case "modifier": if (feuille?.type === "info") { feuille.mode = "ecriture"; rendreFeuille(); } break;
+    case "enregistrer":
+      if (feuille?.type !== "info") break;
+      arreterDictee();
+      if (!feuille.id) { fermer(); break; } // une nouvelle info s'enregistre en fermant
+      enregistrerInfo(feuille);
+      feuille.mode = "lecture"; rendreFeuille();
+      break;
+    case "ouvrir-lien": ouvrirInfo(id); break;
+    case "creer-lien": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon: { titre: el.dataset.titre || "", texte: "" } }); break;
+    case "lire-favori": if (feuille?.type === "info" && feuille.id) { const fid = feuille.id, o = etat.infos.find((i) => i.id === fid); if (o) { store.majInfo(o.id, { favori: !o.favori }); feuille.favori = !o.favori; } } break;
+    case "cocher": {
+      if (feuille?.type !== "info" || !feuille.id) break;
+      const fid = feuille.id, o = etat.infos.find((i) => i.id === fid); if (!o) break;
+      const fait = el.getAttribute("aria-pressed") !== "true";
+      el.setAttribute("aria-pressed", String(fait)); el.textContent = fait ? "✓" : ""; el.closest("li")?.classList.toggle("fait", fait);
+      sauverTexte(o, riche.basculerCase(o.texte, Number(el.dataset.ligne)));
+      break;
+    }
+    case "fmt": { const ta = $<HTMLTextAreaElement>("f-texte"); if (ta) riche.formater(ta, v); break; }
+    case "sugg": insererSuggestion(el.dataset.titre || ""); break;
     case "dicter": { const c = $<HTMLInputElement>(el.dataset.cible || ""); if (c) dicter(c, el); break; }
     case "filtres": filtresOuverts = !filtresOuverts; rendre(); break;
     case "imp": impMin = Number(v); rendre(); break;
@@ -990,6 +1091,7 @@ function surDonnees(e: Etat) {
   rendre();
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
+  if (feuille?.type === "info" && feuille.mode === "lecture") rafraichirLecture();
   if (e.pret) { planifierCopie(); lancerActionDemarrage(); }
 }
 function entrer(c: typeof compte) {

@@ -231,3 +231,47 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 @keyframes ecoute { 50% { box-shadow: 0 0 0 8px #e0322b33; } }
 .invite .micro { flex: none; min-height: 40px; width: 44px; padding: 0; border: 0; background: none; }
 .invite .micro[aria-pressed="true"] { background: var(--red); }
+
+/* Barre de mise en forme et suggestions [[ ]] */
+.barre-texte { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.barre-texte::-webkit-scrollbar { display: none; }
+.barre-texte button { flex: none; min-height: 40px; min-width: 44px; padding: 0 10px; text-transform: none; letter-spacing: 0; font-size: 15px; color: var(--ink); }
+.sugg { display: grid; gap: 4px; background: var(--panel); border: 1px solid var(--blue); border-radius: 12px; padding: 6px; }
+.sugg button { min-height: 44px; display: flex; align-items: center; gap: 10px; text-align: left; border: 0; background: none; text-transform: none; letter-spacing: 0; font-size: 15px; }
+.sugg i, .chips i, .pastille i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; box-shadow: 0 0 6px var(--c); display: inline-block; }
+.sugg .msg { padding: 8px; }
+
+/* Lecture d'une info */
+.lecture { display: grid; gap: 14px; padding-top: 6px; border-left: 3px solid var(--c); padding-left: 14px; }
+.l-titre { margin: 0; font-size: 24px; line-height: 1.2; font-weight: 600; overflow-wrap: anywhere; }
+.l-meta { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--mut); font-size: 13px; letter-spacing: var(--track); text-transform: var(--case); }
+.l-meta .etoile { width: 44px; min-height: 44px; margin-left: auto; }
+.pastille { display: inline-flex; align-items: center; gap: 7px; color: var(--ink); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { min-height: 40px; display: inline-flex; align-items: center; gap: 8px; border-radius: 99px; text-transform: none; letter-spacing: 0; font-size: 14px; }
+:root[data-style="terminal"] .chips button { border-radius: 3px; }
+.riche { font-family: "Inter", system-ui, sans-serif; font-size: 16px; line-height: 1.6; overflow-wrap: anywhere; }
+:root[data-style="terminal"] .riche { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 15px; }
+.riche > :first-child { margin-top: 0; }
+.riche p { margin: 0 0 12px; }
+.riche h4, .riche h5, .riche h6 { margin: 18px 0 6px; color: var(--blue); letter-spacing: var(--track); text-transform: var(--case); }
+.riche h4 { font-size: 18px; } .riche h5 { font-size: 16px; } .riche h6 { font-size: 14px; }
+.riche ul, .riche ol { margin: 0 0 12px; padding-left: 22px; }
+.riche li { margin: 4px 0; }
+.riche li::marker { color: var(--red); }
+.riche ul.cases { list-style: none; padding-left: 0; }
+.riche ul.cases li { display: flex; align-items: flex-start; gap: 10px; }
+.riche ul.cases li span { padding-top: 9px; }
+.riche ul.cases li.fait span { color: var(--mut); text-decoration: line-through; }
+.riche .coche { flex: none; width: 40px; min-height: 40px; padding: 0; border: 2px solid var(--line); border-radius: 8px; background: var(--bg); color: #fff; font-size: 18px; font-weight: 700; text-transform: none; }
+.riche .coche[aria-pressed="true"] { background: var(--red); border-color: var(--red); }
+:root[data-style="terminal"] .riche .coche { border-radius: 3px; }
+.riche a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.riche a::after { content: " ↗"; font-size: .8em; }
+.riche code { font-family: "IBM Plex Mono", monospace; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: .9em; }
+.riche blockquote { margin: 0 0 12px; padding: 4px 0 4px 12px; border-left: 3px solid var(--red-deep); color: var(--mut); }
+.riche .interne { display: inline; min-height: 0; padding: 0 2px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--ink);
+  font: inherit; text-transform: none; letter-spacing: 0; text-decoration: underline dotted var(--red); text-underline-offset: 3px; cursor: pointer; }
+.riche .interne::before { content: "⟐ "; color: var(--red); }
+.riche .interne.manquant { background: none; color: var(--mut); text-decoration-color: var(--mut); }
+.riche .interne.manquant::before { content: "+ "; color: var(--mut); }

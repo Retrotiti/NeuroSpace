@@ -5,18 +5,9 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { app, db } from "./firebase";
 import type { Info, Sujet } from "./store";
 
-// L'ID client OAuth (« Web client (auto created by Google Service) ») est lu dans la configuration publique
-// du projet Firebase : c'est celui de la connexion Google. Rien à recopier à la main.
-let clientId = (() => { try { return localStorage.getItem("ns.drive.client") || ""; } catch { return ""; } })();
-async function trouverClientId(): Promise<string> {
-  if (clientId) return clientId;
-  const r = await fetch(`https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${app.options.apiKey}`);
-  const j = await r.json();
-  const g = (j.idpConfig || []).find((x: any) => String(x.provider).toLowerCase().startsWith("google"));
-  if (!g?.clientId) throw new Error("client-id");
-  clientId = g.clientId; poser("ns.drive.client", clientId);
-  return clientId;
-}
+// ID client OAuth « Web client (auto created by Google Service) » du projet neurospace-3b50e (non secret).
+const clientId = "814128557356-vdt89g8kuk2pdd1r6o5d0i74iuo2kcth.apps.googleusercontent.com";
+const trouverClientId = async () => clientId;
 const PORTEE = "https://www.googleapis.com/auth/drive.file";
 export const NOM_FICHIER = "NeuroSpace - ma mémoire.txt";
 

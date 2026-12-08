@@ -10,10 +10,11 @@ import * as drive from "./drive";
 import * as coffre from "./coffre";
 import * as riche from "./texte";
 import * as images from "./images";
+import * as sons from "./sons";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.13 · mémoire active";
+const VERSION = "v0.14 · petits plus";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -24,6 +25,12 @@ type Style = "terminal" | "classic";
 const lireStyle = (): Style => { try { return (localStorage.getItem("ns.style") as Style) || "terminal"; } catch { return "terminal"; } };
 const poserStyle = (s: Style) => { document.documentElement.dataset.style = s; try { localStorage.setItem("ns.style", s); } catch { /* indisponible */ } };
 poserStyle(lireStyle());
+const ECRANS: [string, string][] = [["rouge", "Rouge"], ["vert", "Phosphore vert"], ["ambre", "Ambre"], ["bleu", "Bleu IBM"]];
+const BALAYAGES: [string, string][] = [["fort", "Fortes"], ["leger", "Légères"], ["aucun", "Aucune"]];
+const reglageEcran = (k: string, d: string) => { try { return localStorage.getItem(k) || d; } catch { return d; } };
+const poserEcran = (k: "ecran" | "balayage", v: string) => { document.documentElement.dataset[k] = v; try { localStorage.setItem("ns." + k, v); } catch { /* rien */ } };
+poserEcran("ecran", reglageEcran("ns.ecran", "rouge"));
+poserEcran("balayage", reglageEcran("ns.balayage", "fort"));
 
 // ---------- État de l'écran ----------
 type Liste = "toutes" | "recentes" | "favoris" | "organiser";
@@ -91,7 +98,7 @@ function basculerLien(a: string, b: string) {
     if (A.liens.includes(b)) store.majInfo(a, { liens: A.liens.filter((x) => x !== b) });
     if (B.liens.includes(a)) store.majInfo(b, { liens: B.liens.filter((x) => x !== a) });
     toast("Lien retiré");
-  } else { store.majInfo(a, { liens: [...A.liens, b] }); toast("Infos reliées"); }
+  } else { store.majInfo(a, { liens: [...A.liens, b] }); toast("Infos reliées"); sons.synapse(); }
 }
 const simple = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
@@ -408,7 +415,7 @@ function rendreFeuille() {
   else if (feuille.type === "restauration") feuilleEl.innerHTML = tete("Restaurer") + htmlRestauration(feuille.sauvegarde);
   else if (feuille.type === "verrou") feuilleEl.innerHTML = tete("Info cachée") + `<div class="champs"><p class="msg">Cette info est chiffrée. Déverrouille tes infos cachées pour la lire.</p>${htmlDeverrouiller()}</div>`;
   else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Console neuronale") + htmlConsole(); defilerJournal(); return; }
-  else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
+  else { feuilleEl.innerHTML = tete("Réglages") + htmlReglages(); const g = feuilleEl.querySelector<HTMLElement>(".grille-act"); if (g) g.scrollLeft = g.scrollWidth; }
   feuilleEl.scrollTop = 0;
 }
 
@@ -511,6 +518,7 @@ function insererSuggestion(titre: string) {
 // Les boutons de mise en forme ne doivent pas fermer le clavier.
 for (const ev of ["pointerdown", "mousedown"]) document.addEventListener(ev, (e) => { if ((e.target as Element).closest?.("[data-garde]")) e.preventDefault(); });
 document.addEventListener("input", (e) => { if ((e.target as HTMLElement).id === "f-texte") suggestions(); });
+document.addEventListener("keydown", (e) => { if ((e.target as HTMLElement).id === "cmd" && e.key.length === 1) sons.touche(); });
 document.addEventListener("keydown", (e) => {
   const ta = e.target as HTMLTextAreaElement;
   if (ta.id !== "f-texte" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -648,6 +656,7 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     if (f.cachee) cacher(info.id, titre, (ch) => store.ecrireInfo({ ...info, titre: "", texte: "", cachee: true, chiffre: ch }));
     else store.ecrireInfo(info);
     toast(f.cachee ? "Info cachée enregistrée" : "Info enregistrée");
+    sons.naissance();
   } else if (o) {
     const titre = titreSaisi || o.titre;
     const liens = unir(o.liens, cites(o.id));
@@ -714,7 +723,10 @@ function sante() {
 
 // ---------- Console de commandes ----------
 const journal: string[] = [`<p>NEUROSPACE BIOS ${VERSION.split(" ")[0].toUpperCase()} — PRÊT.</p><p>Tape <b>aide</b> ou touche une commande.</p>`];
-const ecrire = (html: string, cls = "") => { journal.push(`<p class="${cls}">${html}</p>`); if (journal.length > 80) journal.shift(); };
+const ecrire = (html: string, cls = "") => {
+  journal.push(`<p class="${cls}">${html}</p>`); if (journal.length > 80) journal.shift();
+  if (cls === "err") sons.erreur(); else if (cls === "ok") sons.valider();
+};
 const boutonInfo = (i: Info) => `<button class="res" data-act="ouvrir" data-id="${i.id}">${esc(i.titre)}</button>`;
 function trouver(nom: string): Info | undefined {
   const q = simple(nom.trim()); if (!q) return undefined;
@@ -1073,6 +1085,27 @@ function lancerActionDemarrage() {
   else if (a === "chercher") { vue = "liste"; noter("ns.vue", vue); rendre(); $("q")?.focus(); }
 }
 
+// ---------- Carte d'activité : une case par jour sur un an, plus rouge quand on a noté davantage ----------
+function htmlActivite(): string {
+  const cle = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+  const parJour = new Map<string, number>();
+  for (const i of etat.infos) parJour.set(cle(i.creeLe), (parJour.get(cle(i.creeLe)) || 0) + 1);
+  const fin = new Date(); fin.setHours(0, 0, 0, 0);
+  const debut = new Date(fin); debut.setDate(debut.getDate() - 7 * 52 - ((fin.getDay() + 6) % 7)); // un lundi, il y a 52 semaines
+  const cases: { d: Date; n: number }[] = [];
+  let total = 0, max = 1;
+  for (const d = new Date(debut); d <= fin; d.setDate(d.getDate() + 1)) {
+    const n = parJour.get(cle(d.getTime())) || 0;
+    total += n; max = Math.max(max, n); cases.push({ d: new Date(d), n });
+  }
+  let serie = 0;
+  for (const d = new Date(fin); (parJour.get(cle(d.getTime())) || 0) > 0; d.setDate(d.getDate() - 1)) serie++;
+  const niveau = (n: number) => (n === 0 ? 0 : Math.min(4, Math.ceil((n / max) * 4)));
+  return `<div class="activite"><p class="titre" style="margin-top:14px">Activité sur un an</p>
+    <div class="grille-act" role="img" aria-label="${total} infos notées en un an">${cases.map((c) => `<i class="n${niveau(c.n)}" title="${c.d.toLocaleDateString("fr-FR")} : ${c.n} info${c.n > 1 ? "s" : ""}"></i>`).join("")}</div>
+    <p class="msg">${total} info${total > 1 ? "s" : ""} notée${total > 1 ? "s" : ""} en un an · série en cours : ${serie} jour${serie > 1 ? "s" : ""}</p></div>`;
+}
+
 // ---------- Mémoire active : révisions, souvenir du jour, liens suggérés (étape 10) ----------
 const JOUR = 86400000, HUIT_HEURES = 8 * 3600000;
 const INTERVALLES = [1, 3, 7, 21, 60, 120]; // jours avant de revoir une info qu'on savait
@@ -1128,7 +1161,7 @@ function repondre(f: Extract<Feuille, { type: "revision" }>, savais: boolean) {
     const prochaine = savais ? t + INTERVALLES[niveau] * JOUR : t + HUIT_HEURES; // oubliée : revient à la séance suivante
     store.majInfo(o.id, { rev: { niveau, prochaine, derniere: t }, consulteLe: t });
   }
-  if (savais) f.savais++; else f.oublie++;
+  if (savais) { f.savais++; sons.valider(); } else { f.oublie++; sons.erreur(); }
   f.i++; f.montree = false;
   if (f.i >= f.cartes.length) { noter("ns.rev.derniere", String(Date.now())); planifierRappel(); }
   rendreFeuille();
@@ -1334,8 +1367,13 @@ function htmlReglages(): string {
       <dt>À organiser</dt><dd>${h.aOrganiser}</dd>
       <dt>Doublons possibles</dt><dd>${h.doublons}</dd>
       <dt>Pas consultées depuis 90 jours</dt><dd>${h.oubliees}</dd>
-    </dl></section>
-    <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
+    </dl>${htmlActivite()}</section>
+    <section class="panneau"><p class="titre">Écran et sons</p><div class="champs" style="padding-top:0">
+      ${segStyle(lireStyle())}
+      <div class="etiquette">Couleur de l'écran${lireStyle() === "terminal" ? "" : " (style Ordinateur)"}<div class="defile choix">${ECRANS.map(([v, t]) => `<button data-act="ecran" data-v="${v}" aria-pressed="${reglageEcran("ns.ecran", "rouge") === v}"><i class="pastille-ecran ${v}"></i>${t}</button>`).join("")}</div></div>
+      <div class="etiquette">Lignes de balayage<div class="seg trois">${BALAYAGES.map(([v, t]) => `<button data-act="balayage" data-v="${v}" aria-pressed="${reglageEcran("ns.balayage", "fort") === v}">${t}</button>`).join("")}</div></div>
+      <button class="bascule" data-act="sons" aria-pressed="${sons.actifs()}">🔊 Sons rétro</button>
+    </div></section>
     <section class="panneau"><p class="titre">Infos cachées</p>${htmlCoffre()}</section>
     <section class="panneau"><p class="titre">Copie Google Drive</p>${htmlDrive()}</section>
     <section class="panneau"><p class="titre">Ne rien perdre</p>${htmlSecurite()}</section>
@@ -1354,6 +1392,9 @@ function agir(act: string, el: HTMLElement) {
     case "connexion": connexion(); break;
     case "deconnexion": fermer(); signOut(auth); break;
     case "style": poserStyle(v as Style); feuille ? rendreFeuille() : rendre(); break;
+    case "ecran": poserEcran("ecran", v); if (lireStyle() !== "terminal") { poserStyle("terminal"); } rendreFeuille(); sons.valider(); break;
+    case "balayage": poserEcran("balayage", v); rendreFeuille(); break;
+    case "sons": { const oui = !sons.actifs(); try { localStorage.setItem("ns.sons", oui ? "1" : "0"); } catch { /* rien */ } el.setAttribute("aria-pressed", String(oui)); if (oui) sons.demarrage(); break; }
     case "reglages": ouvrir({ type: "reglages" }); if (compte && drive.configure()) drive.preparer(compte.email).catch(() => {}); break;
     case "drive-activer": driveDepuisAppui(true); break;
     case "drive-maj": driveDepuisAppui(false); break;
@@ -1509,6 +1550,7 @@ function surDonnees(e: Etat) {
   etat = affichage(e);
   if (coffre.ouvert()) dechiffrerTout();
   cerveau.donnees(etat.infos, etat.sujets);
+  cerveau.respirer(e.enAttente);
   rendre();
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
@@ -1548,6 +1590,7 @@ if (lireStyle() === "terminal" && !matchMedia("(prefers-reduced-motion: reduce)"
   const tic = setInterval(() => {
     if (k >= lignes.length) { finir(); return; }
     const l = lignes[k++], t = typeof l === "function" ? l() : l;
+    if (k === lignes.length) sons.demarrage(); else if (t) sons.ligneBoot();
     if (t !== "" || typeof l !== "function") ecran.insertAdjacentHTML("beforeend", t + "\n");
   }, 130);
   ecran.addEventListener("click", finir);

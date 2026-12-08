@@ -344,3 +344,27 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 .r-gros { font-size: 54px; color: var(--ok); text-shadow: 0 0 18px var(--ok); }
 .chips .suggere { border-style: dashed; color: var(--mut); }
 .lecture .row button { flex: 1 1 auto; white-space: nowrap; padding: 0 12px; }
+
+/* Écrans rétro (style Ordinateur) : rouge (par défaut), phosphore vert, ambre, bleu IBM */
+:root[data-style="terminal"][data-ecran="vert"] { --bg: #020802; --panel: #061206; --line: #0f2a12; --ink: #b6ffc4; --mut: #4f9a5c; --red: #39ff6a; --red-deep: #127a2a; --blue: #8dffb0; --ok: #39ff6a; }
+:root[data-style="terminal"][data-ecran="ambre"] { --bg: #0a0600; --panel: #140c02; --line: #2e1d05; --ink: #ffd9a0; --mut: #a7783a; --red: #ffb000; --red-deep: #7a4f00; --blue: #ffcc66; --ok: #ffb000; }
+:root[data-style="terminal"][data-ecran="bleu"] { --bg: #00081a; --panel: #031030; --line: #0b2350; --ink: #d6e4ff; --mut: #7c8fb8; --red: #5aa0ff; --red-deep: #1c3f80; --blue: #9cc4ff; --ok: #7cf0c0; }
+:root[data-style="terminal"]:is([data-ecran="vert"], [data-ecran="ambre"], [data-ecran="bleu"]) body { text-shadow: 0 0 3px color-mix(in srgb, var(--red) 45%, transparent); }
+:root[data-style="terminal"]:is([data-ecran="vert"], [data-ecran="ambre"], [data-ecran="bleu"]) :is(button.primaire, .fab, button.danger.plein, .riche .coche[aria-pressed="true"]) { color: var(--bg); }
+/* Le cerveau prend la couleur du tube : un écran monochrome, comme un vrai moniteur */
+:root[data-style="terminal"][data-ecran="vert"] :is(#cerveau, #bg) { filter: grayscale(1) sepia(1) hue-rotate(75deg) saturate(4) brightness(1.1); }
+:root[data-style="terminal"][data-ecran="ambre"] :is(#cerveau, #bg) { filter: grayscale(1) sepia(1) hue-rotate(-12deg) saturate(5) brightness(1.15); }
+:root[data-style="terminal"][data-ecran="bleu"] :is(#cerveau, #bg) { filter: grayscale(1) sepia(1) hue-rotate(185deg) saturate(3) brightness(1.15); }
+:root[data-style="terminal"][data-balayage="leger"] body::after { background: repeating-linear-gradient(to bottom, transparent 0 2px, rgba(0, 0, 0, .09) 2px 3px), radial-gradient(ellipse at center, transparent 60%, rgba(0, 0, 0, .35) 100%); }
+:root[data-style="terminal"][data-balayage="aucun"] body::after { display: none; }
+.pastille-ecran { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; vertical-align: -1px; }
+.pastille-ecran.rouge { background: #e0322b; } .pastille-ecran.vert { background: #39ff6a; } .pastille-ecran.ambre { background: #ffb000; } .pastille-ecran.bleu { background: #5aa0ff; }
+.seg.trois { grid-template-columns: repeat(3, 1fr); }
+
+/* Carte d'activité */
+.grille-act { display: grid; grid-template-rows: repeat(7, 11px); grid-auto-flow: column; grid-auto-columns: 11px; gap: 3px; overflow-x: auto; padding: 4px 0 6px; scrollbar-width: thin; }
+.grille-act i { border-radius: 2px; background: var(--line); }
+.grille-act .n1 { background: color-mix(in srgb, var(--red) 30%, var(--line)); }
+.grille-act .n2 { background: color-mix(in srgb, var(--red) 55%, var(--line)); }
+.grille-act .n3 { background: color-mix(in srgb, var(--red) 80%, var(--line)); }
+.grille-act .n4 { background: var(--red); box-shadow: 0 0 5px var(--red); }

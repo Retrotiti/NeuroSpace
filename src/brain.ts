@@ -24,6 +24,14 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
   let actif = false, enCours = false, sel: string | null = null, proches = new Set<string>(), filtre: Set<string> | null = null;
   let dernierGeste = 0, police = "sans-serif", image = 0;
   const impulsions: { e: E; t: number }[] = [];
+  // Petits plus visuels : naissance d'une info, nouvelle synapse, respiration pendant la synchro, vol vers un point.
+  let premier = true, idsAvant = new Set<string>(), liensAvant = new Set<string>(), parIdNoeud = new Map<string, N>();
+  const naissances = new Map<string, number>(); // id → début de l'animation
+  const eclairs: { u: string; v: string; t0: number }[] = [];
+  let souffle = 0, souffleCible = 0;
+  let vol: { ox: number; oy: number; zoom: number; yaw?: number; pitch?: number } | null = null;
+  let dernierTap = { t: 0, id: "" };
+  const ease = (x: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
 
   // ---------- Disposition ----------
   function donnees(infos: Info[], sujets: Sujet[]) {
@@ -85,6 +93,15 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
       const u = parId.get(i.id), v = parId.get(l), cle = i.id < l ? i.id + l : l + i.id;
       if (u && v && v.info && u !== v && !vus.has(cle)) { vus.add(cle); aretes.push({ u, v, lien: true }); }
     }
+    // Ce qui vient d'apparaître (pas au premier affichage, ni lors d'une restauration en masse).
+    const t0 = performance.now(), nouveaux = infos.filter((i) => !idsAvant.has(i.id)), nouveauxLiens = [...vus].filter((k) => !liensAvant.has(k));
+    if (!premier && !calme && nouveaux.length <= 5) for (const i of nouveaux) naissances.set(i.id, t0);
+    if (!premier && !calme && nouveauxLiens.length <= 5) for (const e of aretes) if (e.lien) {
+      const k = e.u.id < e.v.id ? e.u.id + e.v.id : e.v.id + e.u.id;
+      if (nouveauxLiens.includes(k)) eclairs.push({ u: e.u.id, v: e.v.id, t0 });
+    }
+    if (infos.length) premier = false;
+    idsAvant = new Set(infos.map((i) => i.id)); liensAvant = vus; parIdNoeud = parId;
     nbInfos = infos.length; nbLiens = vus.size; r2 = 1; r3 = 1;
     for (const n of noeuds) { r2 = Math.max(r2, Math.hypot(n.a[0], n.a[1])); r3 = Math.max(r3, Math.hypot(n.b[0], n.b[1], n.b[2])); }
     impulsions.length = 0;
@@ -137,8 +154,16 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
   function dessiner() {
     if (image++ % 90 === 0) police = getComputedStyle(document.body).fontFamily;
     m += (cible - m) * 0.09; if (Math.abs(cible - m) < 0.001) m = cible;
+    if (vol) { // vol en douceur vers la cible choisie
+      const k = 0.14;
+      ox += (vol.ox - ox) * k; oy += (vol.oy - oy) * k; zoomU += (vol.zoom - zoomU) * k;
+      if (vol.yaw !== undefined) { yaw += (vol.yaw - yaw) * k; pitch += (vol.pitch! - pitch) * k; }
+      dernierGeste = performance.now();
+      if (Math.abs(vol.zoom - zoomU) < 0.005 && Math.abs(vol.ox - ox) < 0.5 && Math.abs(vol.oy - oy) < 0.5) vol = null;
+    }
+    souffle += (souffleCible - souffle) * 0.05;
     if (m > 0.5 && !calme && !sel && performance.now() - dernierGeste > 2500) yaw += 0.0018;
-    Z = Math.min(3, Math.min(w, h * 0.8) / 2 / (r2 + (r3 - r2) * m + 30)) * zoomU;
+    Z = Math.min(3, Math.min(w, h * 0.8) / 2 / (r2 + (r3 - r2) * m + 30)) * zoomU * (1 + souffle * Math.sin(performance.now() / 420));
     const cx = w / 2, cy = h * 0.54, cy_ = Math.cos(yaw * m), sy_ = Math.sin(yaw * m), cp = Math.cos(pitch * m), sp = Math.sin(pitch * m);
     for (const n of noeuds) {
       const x = n.a[0] + (n.b[0] - n.a[0]) * m - ox * (1 - m), y = n.a[1] + (n.b[1] - n.a[1]) * m - oy * (1 - m), z = n.b[2] * m;
@@ -172,7 +197,17 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
       const rr = rayon(n), a = vis(n) * Math.max(0.35, 1 - (m * Math.max(0, n.sz)) / (r3 * 1.5)); // les points lointains s'estompent
       ctx.fillStyle = ctx.strokeStyle = n.c;
       if (n.info) {
-        const t = rr * 4.92;
+        const nait = naissances.get(n.id);
+        let p = 1;
+        if (nait !== undefined) { // naissance : un éclair part du noyau du sujet, puis le point grandit
+          p = (performance.now() - nait) / 1100;
+          if (p >= 1) naissances.delete(n.id);
+          const noyau = n.suj ? parIdNoeud.get(n.suj) : undefined, q = ease(p * 1.6);
+          if (noyau) { ctx.globalAlpha = (1 - p) * 0.9; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(noyau.sx, noyau.sy); ctx.lineTo(noyau.sx + (n.sx - noyau.sx) * q, noyau.sy + (n.sy - noyau.sy) * q); ctx.stroke(); }
+          ctx.globalAlpha = (1 - p) * 0.7; ctx.strokeStyle = n.c; ctx.lineWidth = 2; rond(n.sx, n.sy, rr + 30 * ease(p)); ctx.stroke();
+          ctx.strokeStyle = n.c;
+        }
+        const t = rr * 4.92 * (nait !== undefined ? 0.2 + 0.8 * ease((p - 0.35) / 0.65) * (1 + 0.25 * Math.sin(Math.min(1, p) * Math.PI)) : 1);
         ctx.globalAlpha = a; ctx.drawImage(lutin(n.c), n.sx - t / 2, n.sy - t / 2, t, t);
         if (n.fav && rr > 3) { ctx.globalAlpha = a * 0.8; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; rond(n.sx, n.sy, rr + 3); ctx.stroke(); }
         if (n.img && rr > 3) { ctx.globalAlpha = a * 0.7; ctx.strokeStyle = "#7fb0ff"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]); rond(n.sx, n.sy, rr + (n.fav ? 7 : 4)); ctx.stroke(); ctx.setLineDash([]); }
@@ -181,6 +216,15 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
         rond(n.sx, n.sy, rr * 0.35); ctx.fill();
       }
       if (n.id === sel) { ctx.globalAlpha = 1; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; rond(n.sx, n.sy, rr + 6); ctx.stroke(); }
+    }
+    // Nouvelle synapse : un influx blanc court le long du lien, les deux points pulsent.
+    for (let k = eclairs.length - 1; k >= 0; k--) {
+      const e = eclairs[k], p = (performance.now() - e.t0) / 1300, u = parIdNoeud.get(e.u), v = parIdNoeud.get(e.v);
+      if (p >= 1 || !u || !v) { eclairs.splice(k, 1); continue; }
+      ctx.globalAlpha = 1 - p; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(u.sx, u.sy); ctx.lineTo(v.sx, v.sy); ctx.stroke();
+      for (const q of [ease(p), ease(Math.max(0, p - 0.15))]) { ctx.fillStyle = "#fff"; rond(u.sx + (v.sx - u.sx) * q, u.sy + (v.sy - u.sy) * q, 3.5); ctx.fill(); }
+      for (const n of [u, v]) { ctx.strokeStyle = n.c; ctx.lineWidth = 2; rond(n.sx, n.sy, rayon(n) + 4 + 18 * p); ctx.stroke(); }
     }
 
     ctx.textAlign = "center"; let reste = 90;
@@ -212,6 +256,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     canvas.setPointerCapture(e.pointerId);
     doigts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (doigts.size === 1) { bouge = 0; debut = performance.now(); }
+    vol = null;
     ecart = 0; dernierGeste = performance.now();
   });
   canvas.addEventListener("pointermove", (e) => {
@@ -237,9 +282,23 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
         const d = Math.hypot(n.sx - x, n.sy - y) - (n.info ? 4 : 0); // à distance égale, l'info passe avant le noyau
         if (d < Math.max(24, n.r + 14) && d < dMin) { dMin = d; mieux = n; }
       }
+      const t = performance.now();
+      if (mieux && !mieux.info && dernierTap.id === mieux.id && t - dernierTap.t < 380) { plonger(mieux); dernierTap = { t: 0, id: "" }; return; }
+      dernierTap = { t, id: mieux?.id ?? "" };
       surTouche(mieux ? { id: mieux.id, info: mieux.info } : null);
     }
   };
+  // Plongée dans un sujet : on vole vers son noyau et on zoome sur sa galaxie.
+  function plonger(n: N) {
+    const membres = noeuds.filter((x) => x.suj === n.id || x.id === n.id);
+    const r2l = Math.max(30, ...membres.map((x) => Math.hypot(x.a[0] - n.a[0], x.a[1] - n.a[1])));
+    const base = Math.min(3, Math.min(w, h * 0.8) / 2 / (r2 + 30));
+    if (cible > 0.5) {
+      const r = Math.hypot(n.b[0], n.b[2]);
+      vol = { ox, oy, zoom: Math.min(6, 1.9), yaw: Math.atan2(n.b[0], -n.b[2]), pitch: Math.max(-1.4, Math.min(1.4, Math.atan2(-n.b[1], r || 1))) };
+    } else vol = { ox: n.a[0], oy: n.a[1], zoom: Math.min(8, Math.max(1.2, (Math.min(w, h) * 0.38) / (r2l * base))) };
+    if (navigator.vibrate) navigator.vibrate(12);
+  }
   canvas.addEventListener("pointerup", lever);
   canvas.addEventListener("pointercancel", lever);
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoomU = Math.max(0.3, Math.min(10, zoomU * Math.exp(-e.deltaY * 0.0015))); dernierGeste = performance.now(); }, { passive: false });
@@ -252,11 +311,13 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
     filtre(f: Set<string> | null) { filtre = f; },
     garder(g: Set<string> | null) { garder = g; majGardes(); },
     mode(troisD: boolean) { cible = troisD ? 1 : 0; dernierGeste = performance.now(); },
-    viser(id: string) { // centre la vue sur un point
+    viser(id: string) { // vole vers un point
       const n = noeuds.find((x) => x.id === id); if (!n) return;
-      ox = n.a[0]; oy = n.a[1]; zoomU = cible > 0.5 ? 1.5 : 2.4; dernierGeste = performance.now();
+      if (cible > 0.5) { const r = Math.hypot(n.b[0], n.b[2]); vol = { ox, oy, zoom: 1.6, yaw: Math.atan2(n.b[0], -n.b[2]), pitch: Math.max(-1.4, Math.min(1.4, Math.atan2(-n.b[1], r || 1))) }; }
+      else vol = { ox: n.a[0], oy: n.a[1], zoom: 2.4 };
     },
-    recentrer() { ox = oy = 0; zoomU = 1; yaw = 0.5; pitch = 0.25; dernierGeste = performance.now(); },
+    recentrer() { vol = { ox: 0, oy: 0, zoom: 1, ...(cible > 0.5 ? { yaw: 0.5, pitch: 0.25 } : {}) }; },
+    respirer(oui: boolean) { souffleCible = oui && !calme ? 0.018 : 0; },
     activer(oui: boolean) {
       if (oui === actif) return;
       actif = oui; canvas.style.display = oui ? "block" : "none";

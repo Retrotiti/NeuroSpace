@@ -7,6 +7,11 @@ export default defineConfig({
   plugins: [
     VitePWA({
       registerType: "autoUpdate",
+      // Service worker écrit à la main (src/sw.ts) pour recevoir les images partagées depuis les autres applis.
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
+      injectManifest: { globPatterns: ["**/*.{js,css,html,svg,png,webmanifest}"] },
       includeAssets: ["icon.svg"],
       manifest: {
         name: "NeuroSpace",
@@ -19,7 +24,10 @@ export default defineConfig({
         background_color: "#07080a",
         theme_color: "#07080a",
         // « Partager → NeuroSpace » depuis les autres applis
-        share_target: { action: "./", method: "GET", enctype: "application/x-www-form-urlencoded", params: { title: "titre", text: "texte", url: "lien" } },
+        share_target: {
+          action: "./partage", method: "POST", enctype: "multipart/form-data",
+          params: { title: "titre", text: "texte", url: "lien", files: [{ name: "images", accept: ["image/*"] }] },
+        },
         // Appui long sur l'icône
         shortcuts: [
           { name: "Nouvelle info", short_name: "Nouvelle", url: "./?action=nouvelle", icons: [{ src: "icon-192.png", sizes: "192x192" }] },
@@ -31,16 +39,6 @@ export default defineConfig({
           { src: "icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icon-512.png", sizes: "512x512", type: "image/png" },
           { src: "icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }
-        ]
-      },
-      workbox: {
-        navigateFallback: "index.html",
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/,
-            handler: "CacheFirst",
-            options: { cacheName: "fonts", expiration: { maxEntries: 20, maxAgeSeconds: 31536000 } }
-          }
         ]
       }
     })

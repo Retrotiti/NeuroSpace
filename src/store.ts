@@ -1,6 +1,6 @@
 // Données de NeuroSpace : infos et sujets, rangés dans users/{uid}/infos et users/{uid}/sujets.
 // Les écritures ne sont jamais attendues : Firestore les garde en file hors ligne et synchronise au retour du réseau.
-import { collection, deleteDoc, doc, onSnapshot, setDoc, updateDoc, writeBatch, type DocumentData } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, onSnapshot, setDoc, updateDoc, writeBatch, type DocumentData } from "firebase/firestore";
 import { db } from "./firebase";
 
 export interface Info {
@@ -10,7 +10,9 @@ export interface Info {
   sujetId: string | null;
   importance: number; // 1 à 5
   favori: boolean;
-  liens: string[]; // ids d'autres infos (interface à venir)
+  liens: string[]; // ids d'autres infos
+  images: string[]; // ids dans users/{uid}/images, dans l'ordre (10 au plus)
+  miniature: string | null; // petite vignette de la 1re image (jamais pour une info cachée)
   cachee: boolean; // info chiffrée (interface à venir)
   chiffre: string | null; // contenu chiffré quand cachee = true
   creeLe: number;
@@ -42,7 +44,7 @@ let etat = vide();
 let prevenir: (e: Etat) => void = () => {};
 let arrets: (() => void)[] = [];
 
-const col = (nom: "infos" | "sujets") => collection(db, "users", uid, nom);
+const col = (nom: "infos" | "sujets" | "images") => collection(db, "users", uid, nom);
 const signaler = (e: any) => {
   if (e?.code === "not-found") return; // supprimée sur un autre appareil entre-temps
   etat.erreur = e?.code || "erreur";
@@ -57,6 +59,8 @@ const lireInfo = (id: string, d: DocumentData): Info => ({
   importance: Math.min(5, Math.max(1, Number(d.importance) || 3)),
   favori: !!d.favori,
   liens: Array.isArray(d.liens) ? d.liens : [],
+  images: Array.isArray(d.images) ? d.images : [],
+  miniature: typeof d.miniature === "string" ? d.miniature : null,
   cachee: !!d.cachee,
   chiffre: d.chiffre ?? null,
   creeLe: Number(d.creeLe) || 0,
@@ -96,7 +100,7 @@ export function ecouter(u: string, surChangement: (e: Etat) => void) {
   );
 }
 
-export const nouvelId = (nom: "infos" | "sujets") =>
+export const nouvelId = (nom: "infos" | "sujets" | "images") =>
   DEMO ? "d" + Math.random().toString(36).slice(2) : doc(col(nom)).id;
 
 export function ecrireInfo(info: Info) {
@@ -112,6 +116,22 @@ export function supprimerInfo(id: string) {
   if (DEMO) { etat.infos = etat.infos.filter((i) => i.id !== id); prevenir(etat); return; }
   deleteDoc(doc(col("infos"), id)).catch(signaler);
 }
+// ---------- Images : un document par image (WebP en base64, ou chiffré pour une info cachée) ----------
+export type ImageDoc = { infoId: string; type: string; donnees?: string; chiffre?: string; largeur: number; hauteur: number; creeLe: number };
+const imagesDemo = new Map<string, ImageDoc>();
+export function ecrireImage(id: string, d: ImageDoc) {
+  if (DEMO) { imagesDemo.set(id, d); return; }
+  setDoc(doc(col("images"), id), d).catch(signaler);
+}
+export async function lireImage(id: string): Promise<ImageDoc | null> {
+  if (DEMO) return imagesDemo.get(id) ?? null;
+  try { const s = await getDoc(doc(col("images"), id)); return s.exists() ? (s.data() as ImageDoc) : null; } catch { return null; }
+}
+export function supprimerImage(id: string) {
+  if (DEMO) { imagesDemo.delete(id); return; }
+  deleteDoc(doc(col("images"), id)).catch(signaler);
+}
+
 export function ecrireSujet(sujet: Sujet) {
   const { id, ...data } = sujet;
   if (DEMO) { etat.sujets = [...etat.sujets.filter((s) => s.id !== id), sujet]; prevenir(etat); return; }
@@ -150,7 +170,7 @@ function semerDemo() {
     { id: "s4", nom: "Boulot", couleur: "#ff6b5e", parentId: null, creeLe: t },
   ];
   const mk = (id: string, titre: string, texte: string, sujetId: string | null, importance: number, favori: boolean, age: number): Info =>
-    ({ id, titre, texte, sujetId, importance, favori, liens: [], cachee: false, chiffre: null, creeLe: t - age * j, consulteLe: t - age * j, modifieLe: t - age * j });
+    ({ id, titre, texte, sujetId, importance, favori, liens: [], images: [], miniature: null, cachee: false, chiffre: null, creeLe: t - age * j, consulteLe: t - age * j, modifieLe: t - age * j });
   etat.infos = [
     mk("i1", "Pression des pneus", "2,3 bars à l'avant, 2,1 à l'arrière. À vérifier à froid, une fois par mois.", "s1", 4, true, 0),
     mk("i2", "Vitesse de la lumière", "Environ 300 000 km/s dans le vide.", "s3", 3, false, 1),

@@ -82,6 +82,7 @@ export function texte(infos: Info[], sujets: Sujet[]): { corps: string; empreint
       lignes.push(`Sujet : ${chemin(i.sujetId) || "à organiser"} · Importance ${i.importance}/5${i.favori ? " · Favori" : ""} · Créée le ${date(i.creeLe)} · Modifiée le ${date(i.modifieLe)}`);
       const liens = i.liens.map((l) => titres.get(l)).filter(Boolean);
       if (liens.length) lignes.push(`Liée à : ${liens.join(" ; ")}`);
+      if (i.images?.length) lignes.push(`Images : ${i.images.length}`);
       if (i.texte) lignes.push(i.texte);
     }
   }

@@ -25,5 +25,5 @@ googleProvider.setCustomParameters({ prompt: "select_account" });
 
 // Cache local : l'appli lit et écrit même sans réseau, puis synchronise.
 export const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: 300 * 1024 * 1024 }) // les images vues restent dispo hors ligne,
 });

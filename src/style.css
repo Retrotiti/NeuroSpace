@@ -275,3 +275,23 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 .riche .interne::before { content: "⟐ "; color: var(--red); }
 .riche .interne.manquant { background: none; color: var(--mut); text-decoration-color: var(--mut); }
 .riche .interne.manquant::before { content: "+ "; color: var(--mut); }
+
+/* Images */
+.galerie { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.vignette { position: relative; aspect-ratio: 1; min-height: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
+.vignette img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vignette img.absente { object-fit: none; opacity: .4; }
+.vignette .v-suppr { position: absolute; top: 4px; right: 4px; width: 34px; min-height: 34px; height: 34px; font-size: 14px; background: #000b; border: 0; color: #fff; }
+.ajout-img { aspect-ratio: 1; display: flex !important; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px dashed var(--blue); border-radius: 10px; color: var(--blue) !important; cursor: pointer; font-size: 12px; }
+.ajout-img span:first-child { font-size: 26px; }
+:root[data-style="terminal"] :is(.vignette, .ajout-img) { border-radius: 3px; }
+.mini { flex: none; width: 52px; height: 52px; margin: auto 0; border-radius: 8px; object-fit: cover; cursor: pointer; }
+.mini.vide { display: grid; place-items: center; background: var(--bg); color: var(--mut); font-size: 18px; }
+:root[data-style="terminal"] .mini { border-radius: 3px; }
+.carte-mini { width: 100%; max-height: 120px; object-fit: cover; border-radius: 8px; }
+#visionneuse { position: fixed; inset: 0; z-index: 70; background: #000; display: grid; place-items: center; overflow: hidden; touch-action: none; }
+#visionneuse img { max-width: 100%; max-height: 100%; object-fit: contain; transition: transform .15s; user-select: none; -webkit-user-drag: none; }
+#visionneuse .rond { position: absolute; background: #000a; border-color: #fff3; color: #fff; }
+#visionneuse .v-fermer { top: calc(12px + env(safe-area-inset-top)); right: 12px; }
+#visionneuse .v-prec { left: 10px; top: 50%; } #visionneuse .v-suiv { right: 10px; top: 50%; }
+#visionneuse .v-compte { position: absolute; bottom: calc(14px + env(safe-area-inset-bottom)); margin: 0; color: #fff; font-size: 13px; letter-spacing: .1em; }

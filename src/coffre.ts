@@ -125,6 +125,16 @@ export async function ouvrirAvecEmpreinte() {
   await poserCle(await desceller(await cleDuSecret(secret), e.env));
 }
 
+// ---------- Octets bruts (images des infos cachées) ----------
+export async function chiffrerOctets(lie: string, data: Uint8Array<ArrayBuffer>): Promise<string> {
+  if (!cle) throw new Error("verrouille");
+  return JSON.stringify(await sceller(cle, data, lie));
+}
+export async function dechiffrerOctets(lie: string, chiffre: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (!cle) throw new Error("verrouille");
+  return desceller(cle, JSON.parse(chiffre), lie);
+}
+
 // ---------- Contenu des infos cachées (lié à l'id de l'info : impossible de l'échanger avec une autre) ----------
 export async function chiffrer(id: string, titre: string, texte: string): Promise<string> {
   if (!cle) throw new Error("verrouille");

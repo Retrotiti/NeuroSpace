@@ -3,7 +3,7 @@
 import type { Info, Sujet } from "./store";
 
 type V3 = [number, number, number];
-type N = { id: string; info: boolean; titre: string; c: string; r: number; fav: boolean; suj: string | null; a: V3; b: V3; sx: number; sy: number; sz: number; k: number };
+type N = { id: string; info: boolean; titre: string; c: string; r: number; fav: boolean; img?: boolean; suj: string | null; a: V3; b: V3; sx: number; sy: number; sz: number; k: number };
 type E = { u: N; v: N; lien: boolean };
 
 const OR = 2.399963229728653; // angle d'or : répartit les points sans chevauchement
@@ -75,6 +75,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
         const rr = ESP2 * Math.sqrt(k + 2.5), t = k * OR + dec * 6.283, d = ESP3 * Math.cbrt(k + 2.5), dir = spirale(k, dec);
         const n = creer(i.id, true, i.titre, noyau ? noyau.c : "#6b7078", 2.6 + i.importance * 0.85, i.favori, sid,
           [c.a[0] + Math.cos(t) * rr, c.a[1] + Math.sin(t) * rr, 0], [c.b[0] + dir[0] * d, c.b[1] + dir[1] * d, c.b[2] + dir[2] * d]);
+        n.img = i.images.length > 0;
         noeuds.push(n);
         if (noyau) aretes.push({ u: n, v: noyau, lien: false });
       });
@@ -174,6 +175,7 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
         const t = rr * 4.92;
         ctx.globalAlpha = a; ctx.drawImage(lutin(n.c), n.sx - t / 2, n.sy - t / 2, t, t);
         if (n.fav && rr > 3) { ctx.globalAlpha = a * 0.8; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; rond(n.sx, n.sy, rr + 3); ctx.stroke(); }
+        if (n.img && rr > 3) { ctx.globalAlpha = a * 0.7; ctx.strokeStyle = "#7fb0ff"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]); rond(n.sx, n.sy, rr + (n.fav ? 7 : 4)); ctx.stroke(); ctx.setLineDash([]); }
       } else {
         ctx.globalAlpha = a; ctx.lineWidth = 2; rond(n.sx, n.sy, rr); ctx.stroke();
         rond(n.sx, n.sy, rr * 0.35); ctx.fill();

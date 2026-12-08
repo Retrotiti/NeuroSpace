@@ -9,10 +9,11 @@ import { creerCerveau } from "./brain";
 import * as drive from "./drive";
 import * as coffre from "./coffre";
 import * as riche from "./texte";
+import * as images from "./images";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.10 · texte enrichi";
+const VERSION = "v0.11 · images";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -28,7 +29,8 @@ poserStyle(lireStyle());
 type Liste = "toutes" | "recentes" | "favoris" | "organiser";
 type Feuille =
   | null
-  | { type: "info"; id: string | null; mode: "lecture" | "ecriture"; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string } }
+  | { type: "info"; id: string | null; mode: "lecture" | "ecriture"; importance: number; favori: boolean; cachee: boolean; supprimee: boolean; brouillon?: { titre: string; texte: string };
+      images: string[]; ajoutees: string[]; idPrevu?: string } // images : liste en cours d'édition ; ajoutees : créées pendant cette édition
   | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
@@ -273,7 +275,7 @@ function rendreBrut() {
       carte = `<section class="carte" style="--c:${s ? esc(s.couleur) : "var(--line)"}">
         ${liaison
           ? `<p class="t">Relier « ${esc(sel.titre)} »</p><p class="x">Touche une autre info dans le cerveau pour la relier ou la délier.</p>`
-          : `<p class="t">${esc(sel.titre)}</p>${sel.texte ? `<p class="x">${esc(riche.simplifier(sel.texte).slice(0, 160))}</p>` : ""}
+          : `${sel.miniature ? `<img class="carte-mini" src="${esc(sel.miniature)}" alt="">` : ""}<p class="t">${esc(sel.titre)}</p>${sel.texte ? `<p class="x">${esc(riche.simplifier(sel.texte).slice(0, 160))}</p>` : ""}
              <p class="m">${s ? esc(s.nom) : "À organiser"} ${points(sel.importance)} ${nv} lien${nv > 1 ? "s" : ""}</p>`}
         <div class="ligne">
           <button class="primaire" data-act="ouvrir" data-id="${sel.id}">Ouvrir</button>
@@ -314,6 +316,7 @@ function htmlZoneListe(): string {
         ${i.texte ? `<span class="x">${extrait(riche.simplifier(i.texte))}</span>` : ""}
         <span class="m">${s ? surligner(s.nom, m) : "À organiser"} ${points(i.importance)} ${jour(liste === "recentes" ? i.consulteLe : i.modifieLe)}</span>
       </button>
+      ${i.miniature ? `<img class="mini" src="${esc(i.miniature)}" alt="" data-act="ouvrir" data-id="${i.id}">` : i.images.length ? `<span class="mini vide" aria-hidden="true">${i.cachee ? "🔒" : "▣"}</span>` : ""}
       <button class="etoile" data-act="favori" data-id="${i.id}" aria-pressed="${i.favori}" aria-label="Favori">${i.favori ? "★" : "☆"}</button>
     </li>`;
   }).join("")}</ul>`;
@@ -368,6 +371,7 @@ function ouvrir(f: Exclude<Feuille, null>) {
 }
 const fermer = () => { if (feuille) history.back(); }; // le retour Android ferme aussi la feuille
 window.addEventListener("popstate", () => {
+  if (fermerVisionneuse) { fermerVisionneuse(); fermerVisionneuse = null; return; }
   if (!feuille) return;
   arreterDictee();
   if (feuille.type === "info" && feuille.mode === "ecriture" && !feuille.supprimee) enregistrerInfo(feuille);
@@ -387,6 +391,7 @@ function rendreFeuille() {
     const fid = feuille.id, o = fid ? etat.infos.find((i) => i.id === fid) : undefined;
     if (feuille.id && !o) { toast("Cette info n'existe plus"); fermer(); return; }
     feuilleEl.innerHTML = tete(!feuille.id ? "Nouvelle info" : feuille.mode === "lecture" ? "Info" : "Modifier") + (feuille.mode === "lecture" && o ? htmlLecture(o) : htmlInfo(feuille));
+    chargerImages();
   }
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
   else if (feuille.type === "verrou") feuilleEl.innerHTML = tete("Info cachée") + `<div class="champs"><p class="msg">Cette info est chiffrée. Déverrouille tes infos cachées pour la lire.</p>${htmlDeverrouiller()}</div>`;
@@ -413,6 +418,7 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
       <button class="rond micro" type="button" data-act="dicter" data-cible="f-texte" aria-pressed="false" aria-label="Dicter le texte">🎤</button></div>
       <div id="sugg" class="sugg" hidden></div>
     </div>
+    <div id="bloc-images">${htmlGalerieEdition(f)}</div>
     <label>Sujet<select id="f-sujet">
       <option value="">À organiser (aucun sujet)</option>
       ${arbre().map(({ s, niv }) => `<option value="${s.id}" ${s.id === sujetChoisi ? "selected" : ""}>${"— ".repeat(niv)}${esc(s.nom)}</option>`).join("")}
@@ -446,7 +452,8 @@ function htmlLecture(o: Info): string {
     <h3 class="l-titre">${o.cachee ? "🔒 " : ""}${esc(o.titre)}</h3>
     <p class="l-meta">${s ? `<span class="pastille"><i></i>${esc(s.nom)}</span>` : "À organiser"} ${points(o.importance)}
       <button class="etoile" data-act="lire-favori" aria-pressed="${o.favori}" aria-label="Favori">${o.favori ? "★" : "☆"}</button></p>
-    <div class="riche">${o.texte ? riche.enHtml(o.texte, resoudre) : `<p class="msg">Pas de texte pour l'instant.</p>`}</div>
+    <div class="riche">${o.texte ? riche.enHtml(o.texte, resoudre) : o.images.length ? "" : `<p class="msg">Pas de texte pour l'instant.</p>`}</div>
+    ${o.images.length ? `<div class="galerie">${o.images.map((id, k) => `<button class="vignette" data-act="voir-image" data-k="${k}" aria-label="Voir l'image ${k + 1}"><img data-img="${esc(id)}" alt=""></button>`).join("")}</div>` : ""}
     ${v.length ? `<div class="etiquette">Liée à<div class="chips">${v.map((i) => `<button data-act="ouvrir-lien" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>${esc(i.titre)}</button>`).join("")}</div></div>` : ""}
     <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
     <button class="primaire" data-act="modifier">✎ Modifier</button>
@@ -495,6 +502,96 @@ document.addEventListener("keydown", (e) => {
   if (riche.entreeListe(ta)) e.preventDefault();
 });
 
+// ---------- Images (étape 8) ----------
+const urlsImages = new Map<string, string>(); // id → adresse locale de l'image déchiffrée/décodée
+const urlsCachees = new Set<string>(); // celles des infos cachées, oubliées au verrouillage
+const miniatures = new Map<string, string>(); // vignettes calculées pendant cette session
+let fermerVisionneuse: (() => void) | null = null;
+
+async function urlImage(id: string): Promise<string | null> {
+  const deja = urlsImages.get(id); if (deja) return deja;
+  const d = await store.lireImage(id); if (!d) return null;
+  let blob: Blob;
+  try {
+    if (d.chiffre) { blob = new Blob([await coffre.dechiffrerOctets(id, d.chiffre)], { type: d.type }); urlsCachees.add(id); }
+    else if (d.donnees) blob = images.deBase64(d.donnees, d.type);
+    else return null;
+  } catch { return null; }
+  const u = URL.createObjectURL(blob); urlsImages.set(id, u); return u;
+}
+function chargerImages() {
+  feuilleEl.querySelectorAll<HTMLImageElement>("img[data-img]").forEach(async (img) => {
+    if (img.src) return;
+    const u = await urlImage(img.dataset.img!);
+    if (u) img.src = u; else { img.alt = "Image indisponible hors ligne"; img.classList.add("absente"); }
+  });
+}
+function htmlGalerieEdition(f: Extract<Feuille, { type: "info" }>): string {
+  const n = f.images.length;
+  return `<div class="etiquette">Images (${n}/10)
+    <div class="galerie">${f.images.map((id, k) => `<div class="vignette"><img data-img="${esc(id)}" alt="Image ${k + 1}"><button class="rond v-suppr" type="button" data-act="retirer-image" data-id="${esc(id)}" aria-label="Retirer l'image ${k + 1}">✕</button></div>`).join("")}
+      ${n < 10 ? `<label class="ajout-img"><span aria-hidden="true">📷</span><span>Ajouter</span><input id="f-images" type="file" accept="image/*" multiple hidden></label>` : ""}</div>
+    <p class="msg" id="img-msg" hidden></p>
+  </div>`;
+}
+function majGalerieEdition(f: Extract<Feuille, { type: "info" }>) {
+  if (feuille !== f || f.mode !== "ecriture") return;
+  const b = $("bloc-images"); if (!b) return;
+  b.innerHTML = htmlGalerieEdition(f); chargerImages();
+}
+async function ajouterFichiers(fichiers: Blob[]) {
+  if (feuille?.type !== "info") return;
+  const f = feuille, place = 10 - f.images.length;
+  if (place <= 0) { toast("10 images au maximum par info"); return; }
+  if (fichiers.length > place) toast(`10 images au maximum : ${place} ajoutée${place > 1 ? "s" : ""}`);
+  const msg = $("img-msg"); if (msg) { msg.hidden = false; msg.textContent = "Préparation des images…"; }
+  const infoId = f.id ?? (f.idPrevu ??= store.nouvelId("infos"));
+  for (const fich of fichiers.slice(0, place)) {
+    try {
+      const c = await images.compresser(fich);
+      const id = store.nouvelId("images");
+      const base = { infoId, type: c.blob.type, largeur: c.largeur, hauteur: c.hauteur, creeLe: Date.now() };
+      if (f.cachee) { store.ecrireImage(id, { ...base, chiffre: await coffre.chiffrerOctets(id, await images.octets(c.blob)) }); urlsCachees.add(id); }
+      else store.ecrireImage(id, { ...base, donnees: await images.enBase64(c.blob) });
+      urlsImages.set(id, URL.createObjectURL(c.blob)); miniatures.set(id, c.miniature);
+      f.images.push(id); f.ajoutees.push(id);
+      majGalerieEdition(f);
+    } catch (e: any) {
+      toast(e?.message === "trop-grosse" ? "Image trop lourde, même réduite" : e?.message === "verrouille" ? "Coffre verrouillé : image non ajoutée" : "Image illisible (format non pris en charge ?)");
+    }
+  }
+  const m2 = $("img-msg"); if (m2) m2.hidden = true;
+}
+// Met les images au bon format : chiffrées si l'info est cachée, lisibles sinon.
+async function convertirImages(ids: string[], versCachee: boolean) {
+  for (const id of ids) {
+    const d = await store.lireImage(id); if (!d) continue;
+    const { donnees, chiffre, ...base } = d;
+    try {
+      if (versCachee && donnees) store.ecrireImage(id, { ...base, chiffre: await coffre.chiffrerOctets(id, await images.octets(images.deBase64(donnees, d.type))) });
+      else if (!versCachee && chiffre) store.ecrireImage(id, { ...base, donnees: await images.enBase64(new Blob([await coffre.dechiffrerOctets(id, chiffre)], { type: d.type })) });
+    } catch { toast("Coffre verrouillé : une image n'a pas pu changer de format"); }
+  }
+}
+// Vignette de la 1re image, affichée dans la liste (jamais pour une info cachée).
+async function majMiniature(infoId: string, premiere: string | undefined) {
+  let m: string | null = null;
+  if (premiere) {
+    m = miniatures.get(premiere) ?? null;
+    if (!m) { const u = await urlImage(premiere); if (u) { try { m = await images.vignette(await (await fetch(u)).blob()); miniatures.set(premiere, m); } catch { /* rien */ } } }
+  }
+  const i = brutEtat.infos.find((x) => x.id === infoId);
+  if (i && !i.cachee && i.miniature !== m) store.majInfo(infoId, { miniature: m });
+}
+async function voirImage(k: number) {
+  if (feuille?.type !== "info" || !feuille.id) return;
+  const fid = feuille.id, o = etat.infos.find((i) => i.id === fid); if (!o) return;
+  const urls = (await Promise.all(o.images.map(urlImage))).filter((u): u is string => !!u);
+  if (!urls.length) { toast("Images indisponibles hors ligne"); return; }
+  history.pushState({ visionneuse: 1 }, "");
+  fermerVisionneuse = images.visionneuse(urls, Math.min(k, urls.length - 1), () => history.back());
+}
+
 function htmlLiens(id: string): string {
   return `${voisins(id).map((i) => `<div class="lien"><span>${esc(i.titre)}</span><button class="rond" data-act="delier" data-id="${i.id}" aria-label="Retirer le lien">✕</button></div>`).join("")}
     <button data-act="choisir-lien">+ Relier à une autre info</button>
@@ -522,19 +619,29 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
   // Chaque [[Titre]] cité dans le texte devient une synapse dans le cerveau (on n'en retire jamais automatiquement).
   const cites = (moi: string) => riche.titresCites(texte).map((t) => resoudre(t)?.id).filter((x): x is string => !!x && x !== moi);
   const unir = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  const imgs = [...f.images];
+  // Images retirées (ou ajoutées puis retirées) : on supprime leurs documents.
+  const nettoyer = (garder: string[]) => new Set([...(o?.images ?? []), ...f.ajoutees]).forEach((x) => { if (!garder.includes(x)) store.supprimerImage(x); });
   if (!f.id) {
-    const titre = titreSaisi || riche.simplifier(texte).split("\n")[0].slice(0, 80);
-    if (!titre) return; // rien de saisi
-    const id = store.nouvelId("infos");
-    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    const titre = titreSaisi || riche.simplifier(texte).split("\n")[0].slice(0, 80) || (imgs.length ? `Photo du ${new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}` : "");
+    if (!titre) { nettoyer([]); return; } // rien de saisi
+    const id = f.idPrevu ?? store.nouvelId("infos");
+    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), images: imgs, miniature: f.cachee ? null : (miniatures.get(imgs[0]) ?? null), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    nettoyer(imgs);
+    convertirImages(f.ajoutees.filter((x) => imgs.includes(x)), f.cachee);
+    if (!f.cachee && imgs.length && !info.miniature) majMiniature(id, imgs[0]);
     if (f.cachee) cacher(info.id, titre, (ch) => store.ecrireInfo({ ...info, titre: "", texte: "", cachee: true, chiffre: ch }));
     else store.ecrireInfo(info);
     toast(f.cachee ? "Info cachée enregistrée" : "Info enregistrée");
   } else if (o) {
     const titre = titreSaisi || o.titre;
     const liens = unir(o.liens, cites(o.id));
-    if (liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
-      const meta = { sujetId, importance: f.importance, favori: f.favori, liens, modifieLe: t };
+    const imagesChangees = imgs.join() !== o.images.join();
+    if (imagesChangees || liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
+      const meta = { sujetId, importance: f.importance, favori: f.favori, liens, images: imgs, modifieLe: t, ...(f.cachee ? { miniature: null } : {}) };
+      nettoyer(imgs);
+      convertirImages(f.cachee !== o.cachee ? imgs : f.ajoutees.filter((x) => imgs.includes(x)), f.cachee);
+      if (!f.cachee && (imgs[0] !== o.images[0] || f.cachee !== o.cachee || !o.miniature)) majMiniature(o.id, imgs[0]);
       if (f.cachee) cacher(o.id, titre, (ch) => store.majInfo(o.id, { ...meta, titre: "", texte: "", cachee: true, chiffre: ch }));
       else { clair.delete(o.id); store.majInfo(o.id, { ...meta, titre, texte, cachee: false, chiffre: null }); }
       toast("Modifications enregistrées");
@@ -614,7 +721,7 @@ function executer(brut: string) {
     case "ajouter": case "add": {
       if (!arg) { ecrire("USAGE : ajouter &lt;titre&gt;", "err"); break; }
       const t = Date.now();
-      store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+      store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], images: [], miniature: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
       ecrire(`INFO CRÉÉE : ${esc(arg)} (à organiser)`, "ok"); break;
     }
     case "chercher": case "search": case "find": {
@@ -771,6 +878,8 @@ function armerVerrou() {
 function verrouillerTout() {
   if (!coffre.ouvert()) return;
   coffre.verrouiller(); clair.clear(); clearTimeout(minuterieVerrou);
+  for (const id of urlsCachees) { const u = urlsImages.get(id); if (u) URL.revokeObjectURL(u); urlsImages.delete(id); }
+  urlsCachees.clear();
   if (feuille?.type === "info" && feuille.cachee) fermer();
   surDonnees(brutEtat);
   if (feuille?.type === "reglages") rendreFeuille();
@@ -789,7 +898,7 @@ function ouvrirInfo(id: string) {
     if (!coffre.ouvert()) { ouvrir({ type: "verrou", ensuite: id }); return; }
     if (!clair.has(id)) { toast("Info illisible avec cette clé"); return; }
   }
-  ouvrir({ type: "info", id, mode: "lecture", importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false });
+  ouvrir({ type: "info", id, mode: "lecture", importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false, images: [...i.images], ajoutees: [] });
   store.majInfo(id, { consulteLe: Date.now() });
 }
 function htmlDeverrouiller(): string {
@@ -902,8 +1011,20 @@ function dicter(cible: HTMLInputElement | HTMLTextAreaElement, bouton: HTMLEleme
 const demarrage = new URLSearchParams(location.search);
 let actionDemarrage: string | null = demarrage.get("action") || (["titre", "texte", "lien"].some((k) => demarrage.get(k)) ? "partage" : null);
 if (actionDemarrage) history.replaceState(history.state, "", location.pathname + (store.DEMO ? "?demo" : ""));
-function brouillonPartage(): { titre: string; texte: string } {
-  const titre = (demarrage.get("titre") || "").trim(), texte = (demarrage.get("texte") || "").trim(), lien = (demarrage.get("lien") || "").trim();
+// Partage reçu par le service worker (texte + images), sinon par l'adresse (ancienne version de l'appli installée).
+async function lirePartage(): Promise<{ titre: string; texte: string; lien: string; fichiers: Blob[] }> {
+  const parAdresse = { titre: demarrage.get("titre") || "", texte: demarrage.get("texte") || "", lien: demarrage.get("lien") || "", fichiers: [] as Blob[] };
+  try {
+    const c = await caches.open("partage"), m = await c.match("meta");
+    if (!m) return parAdresse;
+    const meta = await m.json(), fichiers: Blob[] = [];
+    for (let k = 0; k < (meta.n || 0); k++) { const r = await c.match(`f${k}`); if (r) fichiers.push(await r.blob()); }
+    for (const k of await c.keys()) await c.delete(k);
+    return { titre: meta.titre || "", texte: meta.texte || "", lien: meta.lien || "", fichiers };
+  } catch { return parAdresse; }
+}
+function brouillonPartage(p: { titre: string; texte: string; lien: string }): { titre: string; texte: string } {
+  const titre = p.titre.trim(), texte = p.texte.trim(), lien = p.lien.trim();
   const urls = [lien, ...(texte.match(/https?:\/\/\S+/g) || [])].filter(Boolean);
   const sansLien = texte.replace(/https?:\/\/\S+/g, "").trim();
   let t = titre || sansLien.split("\n")[0].slice(0, 80);
@@ -916,8 +1037,12 @@ function lancerActionDemarrage() {
   if (!a || !compte || !etat.pret) return;
   actionDemarrage = null;
   const nouvelle = (brouillon?: { titre: string; texte: string }) =>
-    ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon });
-  if (a === "partage") { nouvelle(brouillonPartage()); toast("Partagé vers NeuroSpace : vérifie et enregistre"); }
+    ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon, images: [], ajoutees: [] });
+  if (a === "partage") lirePartage().then((p) => {
+    nouvelle(brouillonPartage(p));
+    if (p.fichiers.length) ajouterFichiers(p.fichiers);
+    toast("Partagé vers NeuroSpace : vérifie et enregistre");
+  });
   else if (a === "nouvelle") { nouvelle(); $("f-titre")?.focus(); }
   else if (a === "dicter") { nouvelle(); const c = $<HTMLTextAreaElement>("f-texte"); if (c) dicter(c, feuilleEl.querySelector<HTMLElement>('[data-cible="f-texte"]')); }
   else if (a === "console") ouvrir({ type: "console" });
@@ -967,7 +1092,7 @@ function agir(act: string, el: HTMLElement) {
     case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
     case "sujet": filtreSujet = filtreSujet === id && liste !== "organiser" ? null : id; if (liste === "organiser") liste = "toutes"; rendre(); break;
     case "favori": { const i = etat.infos.find((x) => x.id === id); if (i) store.majInfo(id, { favori: !i.favori }); break; }
-    case "nouvelle": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false }); $("f-titre")?.focus(); break;
+    case "nouvelle": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, images: [], ajoutees: [] }); $("f-titre")?.focus(); break;
     case "ouvrir": ouvrirInfo(id); break;
     case "fermer": fermer(); break;
     case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
@@ -982,7 +1107,7 @@ function agir(act: string, el: HTMLElement) {
       feuille.mode = "lecture"; rendreFeuille();
       break;
     case "ouvrir-lien": ouvrirInfo(id); break;
-    case "creer-lien": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon: { titre: el.dataset.titre || "", texte: "" } }); break;
+    case "creer-lien": ouvrir({ type: "info", id: null, mode: "ecriture", importance: 3, favori: false, cachee: false, supprimee: false, brouillon: { titre: el.dataset.titre || "", texte: "" }, images: [], ajoutees: [] }); break;
     case "lire-favori": if (feuille?.type === "info" && feuille.id) { const fid = feuille.id, o = etat.infos.find((i) => i.id === fid); if (o) { store.majInfo(o.id, { favori: !o.favori }); feuille.favori = !o.favori; } } break;
     case "cocher": {
       if (feuille?.type !== "info" || !feuille.id) break;
@@ -1027,7 +1152,13 @@ function agir(act: string, el: HTMLElement) {
     case "ed-favori": if (feuille?.type === "info") { feuille.favori = !feuille.favori; el.setAttribute("aria-pressed", String(feuille.favori)); } break;
     case "demander-suppr": $("confirme").hidden = false; $("confirme").scrollIntoView({ block: "nearest" }); break;
     case "annuler-suppr": $("confirme").hidden = true; break;
-    case "suppr-info": if (feuille?.type === "info" && feuille.id) { feuille.supprimee = true; store.supprimerInfo(feuille.id); toast("Info supprimée"); fermer(); } break;
+    case "suppr-info": if (feuille?.type === "info" && feuille.id) {
+      const fid = feuille.id, o = etat.infos.find((i) => i.id === fid);
+      new Set([...(o?.images ?? []), ...feuille.images, ...feuille.ajoutees]).forEach((x) => store.supprimerImage(x));
+      feuille.supprimee = true; store.supprimerInfo(fid); toast("Info supprimée"); fermer();
+    } break;
+    case "retirer-image": if (feuille?.type === "info") { const f = feuille; f.images = f.images.filter((x) => x !== id); majGalerieEdition(f); } break;
+    case "voir-image": voirImage(Number(el.dataset.k) || 0); break;
     case "sujets": ouvrir({ type: "sujets", edition: null, couleur: PALETTE[0] }); break;
     case "suj-nouveau": if (feuille?.type === "sujets") { feuille.edition = "nouveau"; feuille.couleur = PALETTE[etat.sujets.length % PALETTE.length]; rendreFeuille(); $("s-nom")?.focus(); } break;
     case "suj-editer": if (feuille?.type === "sujets") { feuille.edition = id; feuille.couleur = sujetDe(id)?.couleur ?? PALETTE[0]; rendreFeuille(); } break;
@@ -1056,6 +1187,8 @@ document.addEventListener("click", (e) => {
   if (el) agir(el.dataset.act!, el);
 });
 document.addEventListener("change", (e) => {
+  const fi = e.target as HTMLInputElement;
+  if (fi.id === "f-images") { const l = [...(fi.files ?? [])]; fi.value = ""; if (l.length) ajouterFichiers(l); return; }
   const el = e.target as HTMLSelectElement;
   if (el.id !== "f-sujet") return;
   const champ = $<HTMLInputElement>("f-nouveau");

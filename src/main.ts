@@ -7,10 +7,11 @@ import type { Etat, Info, Sujet } from "./store";
 import { fond } from "./background";
 import { creerCerveau } from "./brain";
 import * as drive from "./drive";
+import * as coffre from "./coffre";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.7 · recherche";
+const VERSION = "v0.8 · infos cachées";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -26,7 +27,8 @@ poserStyle(lireStyle());
 type Liste = "toutes" | "recentes" | "favoris" | "organiser";
 type Feuille =
   | null
-  | { type: "info"; id: string | null; importance: number; favori: boolean; supprimee: boolean }
+  | { type: "info"; id: string | null; importance: number; favori: boolean; cachee: boolean; supprimee: boolean }
+  | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
   | { type: "console" };
@@ -147,6 +149,7 @@ function filtrer(l: Info[]): { i: Info; score: number }[] {
   for (const i of l) {
     if (impMin && i.importance < impMin) continue;
     if (depuis && Math.max(i.creeLe, i.consulteLe, i.modifieLe) < depuis) continue;
+    if (m.length && i.cachee && !clair.has(i.id)) continue; // une info verrouillée ne se cherche pas
     let score = 0;
     if (m.length) {
       const t = simple(i.titre), s = simple(sujetDe(i.sujetId)?.nom ?? ""), x = simple(i.texte);
@@ -235,6 +238,7 @@ function rendreBrut() {
         <h1>Neuro<b>Space</b></h1>
         <span class="sync" title="${sy.texte}"><span class="dot ${sy.cls}"></span><span class="st">${sy.texte}</span></span>
         ${driveEtat === "a-autoriser" || driveEtat === "erreur" ? `<button class="rond nuage" data-act="drive-maj" aria-label="Mettre à jour la copie Drive">☁</button>` : ""}
+        ${coffre.ouvert() ? `<button class="rond" data-act="verrouiller" aria-label="Verrouiller les infos cachées">🔓</button>` : ""}
         <button class="rond" data-act="console" aria-label="Console de commandes">&gt;_</button>
         <button class="rond" data-act="vue" aria-label="${enCerveau ? "Afficher la liste" : "Afficher le cerveau"}">${enCerveau ? "☰" : "◉"}</button>
         <button class="rond" data-act="reglages" aria-label="Réglages">⚙</button>
@@ -366,6 +370,7 @@ window.addEventListener("popstate", () => {
   if (!feuille) return;
   if (feuille.type === "info" && !feuille.supprimee) enregistrerInfo(feuille);
   feuille = null;
+  if (verrouApres) { verrouApres = false; verrouillerTout(); }
   rendreFeuille();
   rendre();
 });
@@ -378,6 +383,7 @@ function rendreFeuille() {
   const tete = (titre: string) => `<header><button class="rond" data-act="fermer" aria-label="Retour">←</button><h2>${titre}</h2></header>`;
   if (feuille.type === "info") feuilleEl.innerHTML = tete(feuille.id ? "Info" : "Nouvelle info") + htmlInfo(feuille);
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
+  else if (feuille.type === "verrou") feuilleEl.innerHTML = tete("Info cachée") + `<div class="champs"><p class="msg">Cette info est chiffrée. Déverrouille tes infos cachées pour la lire.</p>${htmlDeverrouiller()}</div>`;
   else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Console neuronale") + htmlConsole(); defilerJournal(); return; }
   else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
   feuilleEl.scrollTop = 0;
@@ -399,6 +405,8 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
       <div class="seg cinq" role="group" aria-label="Importance">${[1, 2, 3, 4, 5].map((n) => `<button data-act="importance" data-v="${n}" aria-pressed="${n === f.importance}">${n}</button>`).join("")}</div>
     </div>
     <button class="bascule" data-act="ed-favori" aria-pressed="${f.favori}">★ Favori</button>
+    <button class="bascule" id="b-cachee" data-act="ed-cachee" aria-pressed="${f.cachee}">🔒 Info cachée (chiffrée)</button>
+    <div id="dv-inline" hidden><p class="msg">Déverrouille d'abord tes infos cachées :</p>${htmlDeverrouiller()}</div>
     <button class="primaire" data-act="fermer">Enregistrer</button>
     ${o ? `<div class="etiquette">Liens avec d'autres infos<div id="liens">${htmlLiens(o.id)}</div></div>
       <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
@@ -427,15 +435,24 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
   const o = f.id ? etat.infos.find((i) => i.id === f.id) : undefined;
   let sujetId: string | null = val("f-sujet") || null;
   if (sujetId === "__nouveau") { const nom = val("f-nouveau").trim(); sujetId = nom ? creerSujet(nom, null) : (o?.sujetId ?? null); }
+  // Info cachée : titre et texte chiffrés sur l'appareil, rien de lisible n'est envoyé.
+  const cacher = (id: string, titre: string, ecrire: (chiffre: string) => void) =>
+    coffre.chiffrer(id, titre, texte)
+      .then((ch) => { clair.set(id, { chiffre: ch, titre, texte }); ecrire(ch); })
+      .catch(() => toast("Coffre verrouillé : modification non enregistrée"));
   if (!f.id) {
     const titre = titreSaisi || texte.split("\n")[0].slice(0, 80);
     if (!titre) return; // rien de saisi
-    store.ecrireInfo({ id: store.nouvelId("infos"), titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
-    toast("Info enregistrée");
+    const info: Info = { id: store.nouvelId("infos"), titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: [], cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    if (f.cachee) cacher(info.id, titre, (ch) => store.ecrireInfo({ ...info, titre: "", texte: "", cachee: true, chiffre: ch }));
+    else store.ecrireInfo(info);
+    toast(f.cachee ? "Info cachée enregistrée" : "Info enregistrée");
   } else if (o) {
     const titre = titreSaisi || o.titre;
-    if (titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori) {
-      store.majInfo(o.id, { titre, texte, sujetId, importance: f.importance, favori: f.favori, modifieLe: t });
+    if (titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
+      const meta = { sujetId, importance: f.importance, favori: f.favori, modifieLe: t };
+      if (f.cachee) cacher(o.id, titre, (ch) => store.majInfo(o.id, { ...meta, titre: "", texte: "", cachee: true, chiffre: ch }));
+      else { clair.delete(o.id); store.majInfo(o.id, { ...meta, titre, texte, cachee: false, chiffre: null }); }
       toast("Modifications enregistrées");
     }
   }
@@ -633,6 +650,133 @@ async function driveDepuisAppui(premiereFois: boolean) {
   } catch { toast("Autorisation Google annulée"); }
 }
 
+// ---------- Infos cachées ----------
+let brutEtat: Etat = store.vide(); // données telles que stockées (infos cachées chiffrées)
+const clair = new Map<string, { chiffre: string; titre: string; texte: string }>(); // infos déchiffrées, tant que c'est ouvert
+let verrouApres = false, minuterieVerrou = 0, dechiffrage: Promise<void> | null = null;
+
+// Ce que voit le reste de l'appli : les infos cachées en clair si c'est ouvert, sinon un cadenas.
+function affichage(e: Etat): Etat {
+  return { ...e, infos: e.infos.map((i) => {
+    if (!i.cachee) return i;
+    const c = clair.get(i.id);
+    return c && c.chiffre === i.chiffre ? { ...i, titre: c.titre, texte: c.texte } : { ...i, titre: "🔒 Info verrouillée", texte: "" };
+  }) };
+}
+function dechiffrerTout(): Promise<void> {
+  if (!coffre.ouvert()) return Promise.resolve();
+  if (dechiffrage) return dechiffrage;
+  dechiffrage = (async () => {
+    await null; // laisse l'affectation se faire avant la fin (sinon la promesse resterait bloquée)
+    let change = false;
+    for (const i of brutEtat.infos) if (i.cachee && i.chiffre && clair.get(i.id)?.chiffre !== i.chiffre) {
+      try { clair.set(i.id, { chiffre: i.chiffre, ...(await coffre.dechiffrer(i.id, i.chiffre)) }); change = true; } catch { /* illisible avec cette clé */ }
+    }
+    dechiffrage = null;
+    if (change) surDonnees(brutEtat);
+  })();
+  return dechiffrage;
+}
+function armerVerrou() {
+  clearTimeout(minuterieVerrou);
+  if (coffre.ouvert()) minuterieVerrou = window.setTimeout(() => {
+    if (feuille?.type === "info" && feuille.cachee) armerVerrou(); // jamais pendant l'écriture d'une info cachée
+    else verrouillerTout();
+  }, 120_000);
+}
+function verrouillerTout() {
+  if (!coffre.ouvert()) return;
+  coffre.verrouiller(); clair.clear(); clearTimeout(minuterieVerrou);
+  if (feuille?.type === "info" && feuille.cachee) fermer();
+  surDonnees(brutEtat);
+  if (feuille?.type === "reglages") rendreFeuille();
+  toast("Infos cachées verrouillées");
+}
+document.addEventListener("pointerdown", () => { if (coffre.ouvert()) armerVerrou(); }, true);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || !coffre.ouvert()) return;
+  if (feuille?.type === "info") { verrouApres = true; fermer(); } // enregistre d'abord, verrouille ensuite
+  else verrouillerTout();
+});
+
+function ouvrirInfo(id: string) {
+  const i = etat.infos.find((x) => x.id === id); if (!i) return;
+  if (i.cachee) {
+    if (!coffre.ouvert()) { ouvrir({ type: "verrou", ensuite: id }); return; }
+    if (!clair.has(id)) { toast("Info illisible avec cette clé"); return; }
+  }
+  ouvrir({ type: "info", id, importance: i.importance, favori: i.favori, cachee: i.cachee, supprimee: false });
+  store.majInfo(id, { consulteLe: Date.now() });
+}
+function htmlDeverrouiller(): string {
+  return `<div class="coffre">
+    ${coffre.nbEmpreintes() && coffre.empreintePossible() ? `<button class="primaire" type="button" data-act="dv-empreinte">Empreinte</button><p class="msg">ou avec ton code :</p>` : ""}
+    <form class="ligne" data-form="dv-code"><input class="dv-code" type="password" autocomplete="off" placeholder="Code" aria-label="Code des infos cachées"><button type="submit">Ouvrir</button></form>
+    <p class="msg err dv-msg" hidden></p>
+  </div>`;
+}
+async function deverrouiller(action: () => Promise<void>, depuis: HTMLElement) {
+  const bloc = depuis.closest(".coffre"), msg = bloc?.querySelector<HTMLElement>(".dv-msg");
+  const dire = (t: string) => { if (msg) { msg.textContent = t; msg.hidden = !t; } };
+  dire("Vérification…");
+  try { await action(); } catch (e: any) {
+    dire(e?.message === "code" ? "Code incorrect." : e?.message === "prf" ? "Empreinte non utilisable ici : utilise ton code." : "Déverrouillage annulé.");
+    return;
+  }
+  dire("");
+  armerVerrou();
+  await dechiffrerTout();
+  toast("Infos cachées ouvertes");
+  if (feuille?.type === "verrou") { const id = feuille.ensuite; if (id) ouvrirInfo(id); else fermer(); }
+  else if (feuille?.type === "info") { feuille.cachee = true; $("dv-inline").hidden = true; $("b-cachee")?.setAttribute("aria-pressed", "true"); }
+  else if (feuille?.type === "reglages") rendreFeuille();
+  rendre();
+}
+function htmlCoffre(): string {
+  if (coffre.enErreur()) return `<p class="msg err">Impossible de charger le coffre (réseau). Reviens ici une fois connecté.</p>`;
+  if (!coffre.pret()) return `<p class="msg">Chargement…</p>`;
+  const formCode = (nom: string, bouton: string, cache: boolean) => `<form class="champs" data-form="${nom}" ${cache ? "hidden" : ""}>
+      <input class="c1" type="password" autocomplete="new-password" placeholder="Code (6 caractères minimum)" aria-label="Nouveau code">
+      <input class="c2" type="password" autocomplete="new-password" placeholder="Confirme le code" aria-label="Confirme le code">
+      <button class="primaire" type="submit">${bouton}</button>
+      <p class="msg err c-msg" hidden></p>
+    </form>`;
+  if (!coffre.configure()) return `<p class="msg">Une info cachée est chiffrée sur ton appareil : ni Firebase, ni Google Drive, ni Claude ne peuvent la lire. Choisis d'abord un code, tu pourras ensuite ajouter ton empreinte.</p>
+    <p class="msg err">Code oublié + empreinte perdue = infos cachées perdues pour toujours. Personne ne pourra les récupérer.</p>
+    ${formCode("cr-code", "Créer mon code", false)}`;
+  const n = coffre.nbEmpreintes();
+  const stat = `<dl class="stat"><dt>État</dt><dd>${coffre.ouvert() ? "🔓 Ouvert (se referme seul)" : "🔒 Verrouillé"}</dd><dt>Empreintes</dt><dd>${n}</dd><dt>Cachées</dt><dd>${brutEtat.infos.filter((i) => i.cachee).length}</dd></dl>`;
+  if (!coffre.ouvert()) return stat + htmlDeverrouiller();
+  return `${stat}<div class="row" style="margin-top:12px">
+      ${coffre.empreintePossible() ? `<button data-act="cf-empreinte">+ Empreinte de cet appareil</button>` : ""}
+      <button data-act="cf-changer">Changer le code</button>
+      <button data-act="verrouiller">Verrouiller</button>
+    </div>${formCode("ch-code", "Enregistrer le nouveau code", true)}`;
+}
+document.addEventListener("submit", async (e) => {
+  const f = e.target as HTMLFormElement, nom = f.dataset.form;
+  if (!nom) return;
+  e.preventDefault();
+  if (nom === "dv-code") {
+    const code = f.querySelector<HTMLInputElement>(".dv-code")!.value;
+    if (code) deverrouiller(() => coffre.ouvrirAvecCode(code), f);
+    return;
+  }
+  const c1 = f.querySelector<HTMLInputElement>(".c1")!.value, c2 = f.querySelector<HTMLInputElement>(".c2")!.value;
+  const msg = f.querySelector<HTMLElement>(".c-msg")!, dire = (t: string) => { msg.textContent = t; msg.hidden = !t; };
+  if (c1.length < 6) return dire("6 caractères minimum.");
+  if (c1 !== c2) return dire("Les deux codes ne sont pas identiques.");
+  dire("Création…");
+  try {
+    if (nom === "cr-code") { await coffre.creer(c1); armerVerrou(); toast("Code créé : tu peux cacher des infos"); }
+    else { await coffre.changerCode(c1); toast("Code changé"); }
+    rendreFeuille(); rendre();
+  } catch (err: any) {
+    if (err?.message === "existe") { toast("Un code existe déjà : déverrouille avec lui"); rendreFeuille(); }
+    else dire("Échec : vérifie ta connexion et réessaie.");
+  }
+});
+
 function htmlReglages(): string {
   const sy = synchro(), h = sante();
   return `<div class="champs">
@@ -650,6 +794,7 @@ function htmlReglages(): string {
       <dt>Pas consultées depuis 90 jours</dt><dd>${h.oubliees}</dd>
     </dl></section>
     <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
+    <section class="panneau"><p class="titre">Infos cachées</p>${htmlCoffre()}</section>
     <section class="panneau"><p class="titre">Copie Google Drive</p>${htmlDrive()}</section>
     <button data-act="deconnexion">Se déconnecter</button>
     <p class="pied">${VERSION}</p>
@@ -675,13 +820,8 @@ function agir(act: string, el: HTMLElement) {
     case "liste": liste = v as Liste; rendre(); window.scrollTo(0, 0); break;
     case "sujet": filtreSujet = filtreSujet === id && liste !== "organiser" ? null : id; if (liste === "organiser") liste = "toutes"; rendre(); break;
     case "favori": { const i = etat.infos.find((x) => x.id === id); if (i) store.majInfo(id, { favori: !i.favori }); break; }
-    case "nouvelle": ouvrir({ type: "info", id: null, importance: 3, favori: false, supprimee: false }); $("f-titre")?.focus(); break;
-    case "ouvrir": {
-      const i = etat.infos.find((x) => x.id === id); if (!i) break;
-      ouvrir({ type: "info", id, importance: i.importance, favori: i.favori, supprimee: false });
-      store.majInfo(id, { consulteLe: Date.now() });
-      break;
-    }
+    case "nouvelle": ouvrir({ type: "info", id: null, importance: 3, favori: false, cachee: false, supprimee: false }); $("f-titre")?.focus(); break;
+    case "ouvrir": ouvrirInfo(id); break;
     case "fermer": fermer(); break;
     case "vue": vue = vue === "cerveau" ? "liste" : "cerveau"; noter("ns.vue", vue); liaison = false; rendre(); window.scrollTo(0, 0); break;
     case "dim": troisD = !troisD; noter("ns.3d", troisD ? "1" : "0"); cerveau.mode(troisD); rendre(); break;
@@ -696,6 +836,25 @@ function agir(act: string, el: HTMLElement) {
     case "choisir-lien": $("choix").hidden = false; remplirChoix(); $("l-rech").focus(); break;
     case "lier": case "delier": if (feuille?.type === "info" && feuille.id) basculerLien(feuille.id, id); break;
     case "importance": if (feuille?.type === "info") { feuille.importance = Number(v); presser("importance", v); } break;
+    case "ed-cachee": {
+      if (feuille?.type !== "info") break;
+      if (feuille.cachee) feuille.cachee = false;
+      else if (!coffre.configure()) { toast("Crée d'abord ton code : ⚙ › Infos cachées"); break; }
+      else if (!coffre.ouvert()) { $("dv-inline").hidden = false; $("dv-inline").scrollIntoView({ block: "nearest" }); break; }
+      else feuille.cachee = true;
+      el.setAttribute("aria-pressed", String(feuille.cachee));
+      break;
+    }
+    case "verrouiller": verrouillerTout(); break;
+    case "dv-empreinte": deverrouiller(() => coffre.ouvrirAvecEmpreinte(), el); break;
+    case "cf-empreinte": {
+      if (!compte) break;
+      coffre.ajouterEmpreinte(compte.email)
+        .then(() => { toast("Empreinte ajoutée"); rendreFeuille(); })
+        .catch((e) => toast(e?.message === "prf" ? "Cet appareil ne permet pas d'utiliser l'empreinte pour chiffrer : garde le code" : "Empreinte non ajoutée"));
+      break;
+    }
+    case "cf-changer": { const f = feuilleEl.querySelector<HTMLElement>('[data-form="ch-code"]'); if (f) { f.hidden = !f.hidden; f.querySelector("input")?.focus(); } break; }
     case "ed-favori": if (feuille?.type === "info") { feuille.favori = !feuille.favori; el.setAttribute("aria-pressed", String(feuille.favori)); } break;
     case "demander-suppr": $("confirme").hidden = false; $("confirme").scrollIntoView({ block: "nearest" }); break;
     case "annuler-suppr": $("confirme").hidden = true; break;
@@ -756,8 +915,10 @@ async function connexion() {
 }
 
 function surDonnees(e: Etat) {
-  etat = e;
-  cerveau.donnees(e.infos, e.sujets);
+  brutEtat = e;
+  etat = affichage(e);
+  if (coffre.ouvert()) dechiffrerTout();
+  cerveau.donnees(etat.infos, etat.sujets);
   rendre();
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
@@ -766,15 +927,17 @@ function surDonnees(e: Etat) {
 function entrer(c: typeof compte) {
   compte = c; authPret = true; connexionEnCours = false;
   etat = store.vide(); liste = "toutes"; filtreSujet = null;
-  if (c) store.ecouter(c.uid, surDonnees); else store.arreter();
+  coffre.verrouiller(); clair.clear();
+  if (c) { store.ecouter(c.uid, surDonnees); coffre.charger(c.uid).then(() => { if (feuille?.type === "reglages") rendreFeuille(); }); }
+  else store.arreter();
   if (c && drive.configure() && drive.active()) drive.preparer(c.email).catch(() => {});
   rendre();
 }
 if (store.DEMO) entrer({ uid: "demo", email: "demo@exemple.fr" });
 else onAuthStateChanged(auth, (u) => entrer(u ? { uid: u.uid, email: u.email || u.displayName || "Connecté" } : null));
 
-window.addEventListener("online", () => { surDonnees(etat); planifierCopie(1000); });
-window.addEventListener("offline", () => surDonnees(etat));
+window.addEventListener("online", () => { surDonnees(brutEtat); planifierCopie(1000); if (compte && coffre.enErreur()) coffre.charger(compte.uid).then(() => { if (feuille?.type === "reglages") rendreFeuille(); }); });
+window.addEventListener("offline", () => surDonnees(brutEtat));
 rendre();
 
 // ---------- Séquence de démarrage façon vieux PC (style « ordinateur » seulement) ----------

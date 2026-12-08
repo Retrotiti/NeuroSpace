@@ -13,7 +13,7 @@ import * as images from "./images";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.11 · images";
+const VERSION = "v0.12 · ne rien perdre";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -34,7 +34,10 @@ type Feuille =
   | { type: "verrou"; ensuite: string | null } // déverrouiller, puis ouvrir cette info
   | { type: "sujets"; edition: string | null; couleur: string } // edition : id, "nouveau" ou null (liste)
   | { type: "reglages" }
-  | { type: "console" };
+  | { type: "console" }
+  | { type: "corbeille" }
+  | { type: "historique"; id: string; versions: store.Version[] | null; ouverte: number }
+  | { type: "restauration"; sauvegarde: drive.Sauvegarde };
 
 let compte: { uid: string; email: string } | null = null;
 let authPret = false, connexionEnCours = false, erreurConnexion = "";
@@ -95,11 +98,14 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&
 const val = (id: string) => ($<HTMLInputElement>(id)?.value ?? "");
 
 let minuterie = 0;
-function toast(texte: string) {
-  toastEl.textContent = texte;
+let actionToast: (() => void) | null = null;
+function toast(texte: string, action?: { libelle: string; faire: () => void }) {
+  toastEl.innerHTML = esc(texte) + (action ? ` <button data-act="toast-action">${esc(action.libelle)}</button>` : "");
+  actionToast = action?.faire ?? null;
+  toastEl.classList.toggle("action", !!action);
   toastEl.classList.add("vu");
   clearTimeout(minuterie);
-  minuterie = window.setTimeout(() => toastEl.classList.remove("vu"), 2200);
+  minuterie = window.setTimeout(() => { toastEl.classList.remove("vu", "action"); actionToast = null; }, action ? 5000 : 2200);
 }
 
 // ---------- Sujets : arbre et descendants ----------
@@ -394,6 +400,9 @@ function rendreFeuille() {
     chargerImages();
   }
   else if (feuille.type === "sujets") feuilleEl.innerHTML = tete("Sujets") + (feuille.edition ? htmlSujetEdition(feuille) : htmlSujets());
+  else if (feuille.type === "corbeille") feuilleEl.innerHTML = tete("Corbeille") + htmlCorbeille();
+  else if (feuille.type === "historique") { feuilleEl.innerHTML = tete("Historique") + htmlHistorique(feuille); dechiffrerVersions(feuille); }
+  else if (feuille.type === "restauration") feuilleEl.innerHTML = tete("Restaurer") + htmlRestauration(feuille.sauvegarde);
   else if (feuille.type === "verrou") feuilleEl.innerHTML = tete("Info cachée") + `<div class="champs"><p class="msg">Cette info est chiffrée. Déverrouille tes infos cachées pour la lire.</p>${htmlDeverrouiller()}</div>`;
   else if (feuille.type === "console") { feuilleEl.innerHTML = tete("Console neuronale") + htmlConsole(); defilerJournal(); return; }
   else feuilleEl.innerHTML = tete("Réglages") + htmlReglages();
@@ -434,9 +443,9 @@ function htmlInfo(f: Extract<Feuille, { type: "info" }>): string {
     <button class="primaire" data-act="enregistrer">Enregistrer</button>
     ${o ? `<div class="etiquette">Liens avec d'autres infos<div id="liens">${htmlLiens(o.id)}</div></div>
       <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
-      <button class="danger" data-act="demander-suppr">Supprimer cette info</button>
-      <div class="confirme" id="confirme" hidden><p>Supprimer définitivement cette info ?</p>
-        <div class="ligne"><button class="danger plein" data-act="suppr-info">Oui, supprimer</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
+      <button class="danger" data-act="demander-suppr">Mettre à la corbeille</button>
+      <div class="confirme" id="confirme" hidden><p>Mettre cette info à la corbeille ? Tu pourras la récupérer pendant 30 jours.</p>
+        <div class="ligne"><button class="danger plein" data-act="suppr-info">Oui, à la corbeille</button><button data-act="annuler-suppr">Annuler</button></div></div>` : ""}
   </div>`;
 }
 
@@ -456,7 +465,7 @@ function htmlLecture(o: Info): string {
     ${o.images.length ? `<div class="galerie">${o.images.map((id, k) => `<button class="vignette" data-act="voir-image" data-k="${k}" aria-label="Voir l'image ${k + 1}"><img data-img="${esc(id)}" alt=""></button>`).join("")}</div>` : ""}
     ${v.length ? `<div class="etiquette">Liée à<div class="chips">${v.map((i) => `<button data-act="ouvrir-lien" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i>${esc(i.titre)}</button>`).join("")}</div></div>` : ""}
     <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
-    <button class="primaire" data-act="modifier">✎ Modifier</button>
+    <div class="row"><button class="primaire" data-act="modifier">✎ Modifier</button><button data-act="historique">🕘 Historique</button></div>
   </article>`;
 }
 function rafraichirLecture() {
@@ -626,7 +635,7 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     const titre = titreSaisi || riche.simplifier(texte).split("\n")[0].slice(0, 80) || (imgs.length ? `Photo du ${new Date(t).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}` : "");
     if (!titre) { nettoyer([]); return; } // rien de saisi
     const id = f.idPrevu ?? store.nouvelId("infos");
-    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), images: imgs, miniature: f.cachee ? null : (miniatures.get(imgs[0]) ?? null), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    const info: Info = { id, titre, texte, sujetId, importance: f.importance, favori: f.favori, liens: cites(id), images: imgs, supprimeLe: null, miniature: f.cachee ? null : (miniatures.get(imgs[0]) ?? null), cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
     nettoyer(imgs);
     convertirImages(f.ajoutees.filter((x) => imgs.includes(x)), f.cachee);
     if (!f.cachee && imgs.length && !info.miniature) majMiniature(id, imgs[0]);
@@ -637,6 +646,7 @@ function enregistrerInfo(f: Extract<Feuille, { type: "info" }>) {
     const titre = titreSaisi || o.titre;
     const liens = unir(o.liens, cites(o.id));
     const imagesChangees = imgs.join() !== o.images.join();
+    if (titre !== o.titre || texte !== o.texte) garderVersion(o.id);
     if (imagesChangees || liens.length !== o.liens.length || titre !== o.titre || texte !== o.texte || sujetId !== (sujetDe(o.sujetId)?.id ?? null) || f.importance !== o.importance || f.favori !== o.favori || f.cachee !== o.cachee) {
       const meta = { sujetId, importance: f.importance, favori: f.favori, liens, images: imgs, modifieLe: t, ...(f.cachee ? { miniature: null } : {}) };
       nettoyer(imgs);
@@ -721,7 +731,7 @@ function executer(brut: string) {
     case "ajouter": case "add": {
       if (!arg) { ecrire("USAGE : ajouter &lt;titre&gt;", "err"); break; }
       const t = Date.now();
-      store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], images: [], miniature: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+      store.ecrireInfo({ id: store.nouvelId("infos"), titre: arg, texte: "", sujetId: null, importance: 3, favori: false, liens: [], images: [], miniature: null, supprimeLe: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
       ecrire(`INFO CRÉÉE : ${esc(arg)} (à organiser)`, "ok"); break;
     }
     case "chercher": case "search": case "find": {
@@ -818,11 +828,17 @@ function planifierCopie(delai = 6000) {
 async function copieDrive(forcer: boolean) {
   if (!compte || !etat.pret || !drive.active()) return;
   const { corps, empreinte } = drive.texte(etat.infos, etat.sujets);
-  if (!forcer && drive.dejaEnvoye(empreinte)) { if (driveEtat !== "ok") { driveEtat = "ok"; majDriveUi(); } return; }
+  const s = drive.sauvegarde(brutEtat.infos, brutEtat.sujets, coffre.exporter());
+  const texteOk = drive.dejaEnvoye(empreinte), jsonOk = drive.sauvegardeAJour(s.empreinte);
+  if (!forcer && texteOk && jsonOk) { if (driveEtat !== "ok") { driveEtat = "ok"; majDriveUi(); } return; }
   if (!navigator.onLine) { driveEtat = "attente"; majDriveUi(); return; }
   if (!drive.jetonValide()) { driveEtat = "a-autoriser"; majDriveUi(); return; }
   driveEtat = "envoi"; majDriveUi();
-  try { await drive.envoyer(compte.uid, corps, empreinte); driveEtat = "ok"; if (forcer) toast("Copie Drive à jour"); }
+  try {
+    if (forcer || !texteOk) await drive.envoyer(compte.uid, corps, empreinte);
+    if (forcer || !jsonOk) await drive.envoyerSauvegarde(compte.uid, s.corps, s.empreinte);
+    driveEtat = "ok"; if (forcer) toast("Copie Drive à jour");
+  }
   catch (e: any) { driveEtat = e?.message === "jeton" ? "a-autoriser" : "erreur"; }
   majDriveUi();
 }
@@ -848,7 +864,7 @@ let verrouApres = false, minuterieVerrou = 0, dechiffrage: Promise<void> | null 
 
 // Ce que voit le reste de l'appli : les infos cachées en clair si c'est ouvert, sinon un cadenas.
 function affichage(e: Etat): Etat {
-  return { ...e, infos: e.infos.map((i) => {
+  return { ...e, infos: e.infos.filter((i) => !i.supprimeLe).map((i) => {
     if (!i.cachee) return i;
     const c = clair.get(i.id);
     return c && c.chiffre === i.chiffre ? { ...i, titre: c.titre, texte: c.texte } : { ...i, titre: "🔒 Info verrouillée", texte: "" };
@@ -948,7 +964,7 @@ function htmlCoffre(): string {
 }
 document.addEventListener("submit", async (e) => {
   const f = e.target as HTMLFormElement, nom = f.dataset.form;
-  if (!nom) return;
+  if (!nom || nom === "restaurer") return;
   e.preventDefault();
   if (nom === "dv-code") {
     const code = f.querySelector<HTMLInputElement>(".dv-code")!.value;
@@ -1049,6 +1065,137 @@ function lancerActionDemarrage() {
   else if (a === "chercher") { vue = "liste"; noter("ns.vue", vue); rendre(); $("q")?.focus(); }
 }
 
+// ---------- Ne rien perdre : corbeille, historique, restauration (étape 9) ----------
+const TRENTE_JOURS = 30 * 86400000;
+let purgeFaite = false;
+function detruire(ids: string[]) {
+  for (const id of ids) {
+    const i = brutEtat.infos.find((x) => x.id === id);
+    i?.images.forEach((x) => store.supprimerImage(x));
+    store.supprimerInfo(id); clair.delete(id);
+  }
+}
+function purgerCorbeille() {
+  if (purgeFaite) return;
+  purgeFaite = true;
+  const vieilles = brutEtat.infos.filter((i) => i.supprimeLe && i.supprimeLe < Date.now() - TRENTE_JOURS).map((i) => i.id);
+  if (vieilles.length) detruire(vieilles);
+}
+function htmlCorbeille(): string {
+  const l = brutEtat.infos.filter((i) => i.supprimeLe).sort((a, b) => b.supprimeLe! - a.supprimeLe!);
+  if (!l.length) return `<div class="champs"><p class="vide">La corbeille est vide.</p></div>`;
+  const titre = (i: Info) => (i.cachee ? (clair.get(i.id)?.titre ?? "🔒 Info verrouillée") : i.titre);
+  return `<div class="champs"><p class="msg">Les infos restent ici 30 jours, puis disparaissent pour toujours (images comprises).</p>
+    <ul class="corbeille">${l.map((i) => {
+      const reste = Math.max(0, Math.ceil((i.supprimeLe! + TRENTE_JOURS - Date.now()) / 86400000));
+      return `<li><div><b>${esc(titre(i))}</b><span>encore ${reste} jour${reste > 1 ? "s" : ""}</span></div>
+        <div class="ligne"><button data-act="recuperer" data-id="${i.id}">Récupérer</button><button class="danger" data-act="detruire" data-id="${i.id}">Supprimer</button></div></li>`;
+    }).join("")}</ul>
+    <button class="danger" data-act="vider">Vider la corbeille</button></div>`;
+}
+// Garde la version actuelle (titre + texte, chiffrés si l'info est cachée) avant une modification.
+function garderVersion(id: string) {
+  const b = brutEtat.infos.find((i) => i.id === id); if (!b) return;
+  store.ajouterVersion(id, { le: b.modifieLe, titre: b.titre, texte: b.texte, cachee: b.cachee, chiffre: b.chiffre });
+}
+const versionsClaires = new Map<string, { titre: string; texte: string }>(); // clé : id + date
+async function dechiffrerVersions(f: Extract<Feuille, { type: "historique" }>) {
+  if (!f.versions || !coffre.ouvert()) return;
+  let change = false;
+  for (const v of f.versions) {
+    const k = f.id + v.le;
+    if (v.cachee && v.chiffre && !versionsClaires.has(k)) { try { versionsClaires.set(k, await coffre.dechiffrer(f.id, v.chiffre)); change = true; } catch { /* illisible */ } }
+  }
+  if (change && feuille === f) rendreFeuille();
+}
+const contenuVersion = (id: string, v: store.Version) => (v.cachee ? versionsClaires.get(id + v.le) ?? null : { titre: v.titre, texte: v.texte });
+function htmlHistorique(f: Extract<Feuille, { type: "historique" }>): string {
+  if (!f.versions) return `<div class="champs"><p class="msg">Chargement…</p></div>`;
+  if (!f.versions.length) return `<div class="champs"><p class="vide">Aucune ancienne version.<br>Elles apparaissent à partir de la prochaine modification du titre ou du texte.</p></div>`;
+  return `<div class="champs"><p class="msg">Les 10 dernières versions du titre et du texte, la plus récente en haut.</p>
+    <ul class="versions">${f.versions.map((v, k) => {
+      const c = contenuVersion(f.id, v), ouverte = f.ouverte === k;
+      return `<li><button class="v-tete" data-act="version" data-v="${k}" aria-expanded="${ouverte}">
+          <b>${new Date(v.le).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}</b>
+          <span>${c ? esc(c.titre) : "🔒 Version chiffrée (déverrouille pour la lire)"}</span></button>
+        ${ouverte && c ? `<div class="v-corps"><div class="riche">${c.texte ? riche.enHtml(c.texte, resoudre) : `<p class="msg">Pas de texte.</p>`}</div>
+          <button class="primaire" data-act="restaurer-version" data-v="${k}">Revenir à cette version</button></div>` : ""}</li>`;
+    }).join("")}</ul></div>`;
+}
+async function restaurerVersion(id: string, k: number) {
+  if (feuille?.type !== "historique" || !feuille.versions) return;
+  const v = feuille.versions[k], c = v && contenuVersion(id, v), o = etat.infos.find((i) => i.id === id);
+  if (!c || !o) return;
+  garderVersion(id);
+  const t = Date.now();
+  if (o.cachee) {
+    try { const ch = await coffre.chiffrer(id, c.titre, c.texte); clair.set(id, { chiffre: ch, titre: c.titre, texte: c.texte }); store.majInfo(id, { chiffre: ch, modifieLe: t }); }
+    catch { toast("Coffre verrouillé : version non restaurée"); return; }
+  } else store.majInfo(id, { titre: c.titre, texte: c.texte, modifieLe: t });
+  toast("Version restaurée");
+  ouvrirInfo(id);
+}
+function htmlSecurite(): string {
+  const n = brutEtat.infos.filter((i) => i.supprimeLe).length;
+  return `<div class="champs" style="padding-top:0">
+    <button data-act="corbeille">🗑 Corbeille (${n})</button>
+    <button data-act="restaurer-drive">⟲ Restaurer depuis Google Drive</button>
+    <p class="msg">Robot Google : copie Drive et sauvegarde à jour toutes les 10 minutes, même appli fermée.
+      <a href="https://github.com/Retrotiti/NeuroSpace/blob/main/robot/LISEZMOI.md" target="_blank" rel="noopener">Comment l'installer</a></p>
+  </div>`;
+}
+async function demanderRestauration() {
+  if (!compte) return;
+  if (!drive.active()) { toast("Active d'abord la copie Google Drive"); return; }
+  if (!drive.jetonValide()) {
+    if (!drive.pret()) { toast("Connexion à Google… réessaie dans une seconde"); drive.preparer(compte.email).catch(() => {}); return; }
+    try { await drive.autoriser(false); } catch { toast("Autorisation Google annulée"); return; }
+  }
+  toast("Lecture de la sauvegarde…");
+  try {
+    const s = await drive.lireSauvegarde(compte.uid);
+    if (!s) { toast("Aucune sauvegarde trouvée dans ton Drive"); return; }
+    ouvrir({ type: "restauration", sauvegarde: s });
+  } catch { toast("Impossible de lire la sauvegarde"); }
+}
+function htmlRestauration(s: drive.Sauvegarde): string {
+  const ids = new Set(brutEtat.infos.map((i) => i.id)), sids = new Set(brutEtat.sujets.map((x) => x.id));
+  const manquantes = s.infos.filter((i) => !ids.has(i.id)), sujetsManquants = s.sujets.filter((x) => !sids.has(x.id));
+  const coffreManquant = !!s.coffre && !coffre.configure();
+  const rien = !manquantes.length && !sujetsManquants.length && !coffreManquant;
+  return `<div class="champs">
+    <section class="panneau"><dl class="stat large">
+      <dt>Sauvegarde du</dt><dd>${new Date(s.date).toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })}</dd>
+      <dt>Faite par</dt><dd>${s.par === "robot" ? "le robot Google" : "l'appli"}</dd>
+      <dt>Infos dedans</dt><dd>${s.infos.length}</dd>
+      <dt>Infos absentes ici</dt><dd>${manquantes.length}</dd>
+      <dt>Sujets absents ici</dt><dd>${sujetsManquants.length}</dd>
+      <dt>Clés des infos cachées</dt><dd>${coffreManquant ? "à remettre" : "déjà là"}</dd>
+    </dl></section>
+    ${rien ? `<p class="msg">Rien à restaurer : tout ce que contient la sauvegarde est déjà dans NeuroSpace.</p>` : `
+    <p class="msg">La restauration ajoute seulement ce qui manque. Elle ne remplace et ne supprime rien.</p>
+    <form class="champs" data-form="restaurer"><label>Tape RESTAURER pour confirmer<input class="r-ok" autocomplete="off" autocapitalize="characters"></label>
+      <button class="primaire" type="submit">Restaurer ${manquantes.length} info${manquantes.length > 1 ? "s" : ""}</button></form>`}
+    <p class="msg">Les images sont gardées par le robot Google dans le dossier « NeuroSpace - images » de ton Drive ; sa fonction <code>restaurerImages</code> les remet si elles manquent.</p>
+  </div>`;
+}
+async function restaurer(s: drive.Sauvegarde) {
+  const ids = new Set(brutEtat.infos.map((i) => i.id)), sids = new Set(brutEtat.sujets.map((x) => x.id));
+  let n = 0;
+  for (const x of s.sujets) if (!sids.has(x.id)) store.ecrireSujet(x);
+  for (const i of s.infos) if (!ids.has(i.id)) { store.ecrireInfo({ ...i, miniature: null, images: Array.isArray(i.images) ? i.images : [], liens: Array.isArray(i.liens) ? i.liens : [], supprimeLe: i.supprimeLe ?? null }); n++; }
+  if (s.coffre && !coffre.configure()) { try { await coffre.restaurer(s.coffre); } catch { /* réseau */ } }
+  toast(`${n} info${n > 1 ? "s" : ""} restaurée${n > 1 ? "s" : ""}`);
+  fermer();
+}
+document.addEventListener("submit", (e) => {
+  const f = e.target as HTMLFormElement;
+  if (f.dataset.form !== "restaurer") return;
+  e.preventDefault();
+  if (f.querySelector<HTMLInputElement>(".r-ok")!.value.trim().toUpperCase() !== "RESTAURER") { toast("Tape RESTAURER pour confirmer"); return; }
+  if (feuille?.type === "restauration") restaurer(feuille.sauvegarde);
+});
+
 function htmlReglages(): string {
   const sy = synchro(), h = sante();
   return `<div class="champs">
@@ -1068,6 +1215,7 @@ function htmlReglages(): string {
     <section class="panneau"><p class="titre">Style</p>${segStyle(lireStyle())}</section>
     <section class="panneau"><p class="titre">Infos cachées</p>${htmlCoffre()}</section>
     <section class="panneau"><p class="titre">Copie Google Drive</p>${htmlDrive()}</section>
+    <section class="panneau"><p class="titre">Ne rien perdre</p>${htmlSecurite()}</section>
     <button data-act="deconnexion">Se déconnecter</button>
     <p class="pied">${VERSION}</p>
   </div>`;
@@ -1154,9 +1302,19 @@ function agir(act: string, el: HTMLElement) {
     case "annuler-suppr": $("confirme").hidden = true; break;
     case "suppr-info": if (feuille?.type === "info" && feuille.id) {
       const fid = feuille.id, o = etat.infos.find((i) => i.id === fid);
-      new Set([...(o?.images ?? []), ...feuille.images, ...feuille.ajoutees]).forEach((x) => store.supprimerImage(x));
-      feuille.supprimee = true; store.supprimerInfo(fid); toast("Info supprimée"); fermer();
+      feuille.ajoutees.filter((x) => !o?.images.includes(x)).forEach((x) => store.supprimerImage(x)); // images jamais enregistrées
+      feuille.supprimee = true; store.majInfo(fid, { supprimeLe: Date.now() }); fermer();
+      toast("Info mise à la corbeille", { libelle: "Annuler", faire: () => { store.majInfo(fid, { supprimeLe: null }); toast("Info récupérée"); } });
     } break;
+    case "toast-action": { const f = actionToast; actionToast = null; toastEl.classList.remove("vu", "action"); f?.(); break; }
+    case "corbeille": ouvrir({ type: "corbeille" }); break;
+    case "recuperer": store.majInfo(id, { supprimeLe: null }); toast("Info récupérée"); break;
+    case "detruire": if (el.dataset.ok === "1") { detruire([id]); toast("Supprimée pour toujours"); } else { el.dataset.ok = "1"; el.textContent = "Confirmer ?"; } break;
+    case "vider": if (el.dataset.ok === "1") { detruire(brutEtat.infos.filter((i) => i.supprimeLe).map((i) => i.id)); toast("Corbeille vidée"); } else { el.dataset.ok = "1"; el.textContent = "Vraiment tout supprimer ?"; } break;
+    case "historique": if (feuille?.type === "info" && feuille.id) { const fid = feuille.id; ouvrir({ type: "historique", id: fid, versions: null, ouverte: -1 }); store.lireHistorique(fid).then((v) => { if (feuille?.type === "historique" && feuille.id === fid) { feuille.versions = v; rendreFeuille(); } }); } break;
+    case "version": if (feuille?.type === "historique") { feuille.ouverte = feuille.ouverte === Number(v) ? -1 : Number(v); rendreFeuille(); } break;
+    case "restaurer-version": if (feuille?.type === "historique") restaurerVersion(feuille.id, Number(v)); break;
+    case "restaurer-drive": demanderRestauration(); break;
     case "retirer-image": if (feuille?.type === "info") { const f = feuille; f.images = f.images.filter((x) => x !== id); majGalerieEdition(f); } break;
     case "voir-image": voirImage(Number(el.dataset.k) || 0); break;
     case "sujets": ouvrir({ type: "sujets", edition: null, couleur: PALETTE[0] }); break;
@@ -1225,7 +1383,8 @@ function surDonnees(e: Etat) {
   if (feuille?.type === "info" && feuille.id && $("liens")) $("liens").innerHTML = htmlLiens(feuille.id);
   if (feuille?.type === "reglages" || (feuille?.type === "sujets" && !feuille.edition)) rendreFeuille();
   if (feuille?.type === "info" && feuille.mode === "lecture") rafraichirLecture();
-  if (e.pret) { planifierCopie(); lancerActionDemarrage(); }
+  if (e.pret) { planifierCopie(); lancerActionDemarrage(); purgerCorbeille(); }
+  if (feuille?.type === "corbeille") rendreFeuille();
 }
 function entrer(c: typeof compte) {
   compte = c; authPret = true; connexionEnCours = false;

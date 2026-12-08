@@ -1,6 +1,6 @@
 // Données de NeuroSpace : infos et sujets, rangés dans users/{uid}/infos et users/{uid}/sujets.
 // Les écritures ne sont jamais attendues : Firestore les garde en file hors ligne et synchronise au retour du réseau.
-import { collection, deleteDoc, doc, getDoc, onSnapshot, setDoc, updateDoc, writeBatch, type DocumentData } from "firebase/firestore";
+import { arrayUnion, collection, deleteDoc, doc, getDoc, onSnapshot, setDoc, updateDoc, writeBatch, type DocumentData } from "firebase/firestore";
 import { db } from "./firebase";
 
 export interface Info {
@@ -13,11 +13,13 @@ export interface Info {
   liens: string[]; // ids d'autres infos
   images: string[]; // ids dans users/{uid}/images, dans l'ordre (10 au plus)
   miniature: string | null; // petite vignette de la 1re image (jamais pour une info cachée)
-  cachee: boolean; // info chiffrée (interface à venir)
+  cachee: boolean; // info chiffrée
   chiffre: string | null; // contenu chiffré quand cachee = true
   creeLe: number;
   consulteLe: number;
   modifieLe: number;
+  majLe?: number; // dernière écriture, toutes modifications confondues (sert au robot Google)
+  supprimeLe: number | null; // dans la corbeille depuis cette date (null = vivante)
 }
 export interface Sujet {
   id: string;
@@ -44,7 +46,8 @@ let etat = vide();
 let prevenir: (e: Etat) => void = () => {};
 let arrets: (() => void)[] = [];
 
-const col = (nom: "infos" | "sujets" | "images") => collection(db, "users", uid, nom);
+type Collection = "infos" | "sujets" | "images" | "historique";
+const col = (nom: Collection) => collection(db, "users", uid, nom);
 const signaler = (e: any) => {
   if (e?.code === "not-found") return; // supprimée sur un autre appareil entre-temps
   etat.erreur = e?.code || "erreur";
@@ -66,6 +69,8 @@ const lireInfo = (id: string, d: DocumentData): Info => ({
   creeLe: Number(d.creeLe) || 0,
   consulteLe: Number(d.consulteLe) || Number(d.creeLe) || 0,
   modifieLe: Number(d.modifieLe) || Number(d.creeLe) || 0,
+  majLe: Number(d.majLe) || 0,
+  supprimeLe: Number(d.supprimeLe) || null,
 });
 const lireSujet = (id: string, d: DocumentData): Sujet => ({
   id,
@@ -100,21 +105,53 @@ export function ecouter(u: string, surChangement: (e: Etat) => void) {
   );
 }
 
-export const nouvelId = (nom: "infos" | "sujets" | "images") =>
+export const nouvelId = (nom: Collection) =>
   DEMO ? "d" + Math.random().toString(36).slice(2) : doc(col(nom)).id;
 
+// « Quelque chose a changé » : le robot Google ne relit tout que si cette date bouge (économise le quota gratuit).
+let minuterieEtat = 0, purgesEnAttente: string[] = [];
+function toucher(purge?: string) {
+  if (DEMO) return;
+  if (purge) purgesEnAttente.push(purge);
+  clearTimeout(minuterieEtat);
+  minuterieEtat = window.setTimeout(() => {
+    const p = purgesEnAttente; purgesEnAttente = [];
+    setDoc(doc(db, "users", uid, "meta", "etat"), { modif: Date.now(), ...(p.length ? { purges: arrayUnion(...p) } : {}) }, { merge: true }).catch(signaler);
+  }, 3000);
+}
+
 export function ecrireInfo(info: Info) {
-  const { id, ...data } = info;
-  if (DEMO) { etat.infos = [...etat.infos.filter((i) => i.id !== id), info]; prevenir(etat); return; }
+  const { id, ...data } = { ...info, majLe: Date.now() };
+  if (DEMO) { etat.infos = [...etat.infos.filter((i) => i.id !== id), { ...info }]; prevenir(etat); return; }
   setDoc(doc(col("infos"), id), data).catch(signaler);
+  toucher();
 }
 export function majInfo(id: string, patch: Partial<Omit<Info, "id">>) {
-  if (DEMO) { etat.infos = etat.infos.map((i) => (i.id === id ? { ...i, ...patch } : i)); prevenir(etat); return; }
-  updateDoc(doc(col("infos"), id), patch).catch(signaler);
+  const seulementConsultee = Object.keys(patch).every((k) => k === "consulteLe");
+  const p = seulementConsultee ? patch : { ...patch, majLe: Date.now() };
+  if (DEMO) { etat.infos = etat.infos.map((i) => (i.id === id ? { ...i, ...p } : i)); prevenir(etat); return; }
+  updateDoc(doc(col("infos"), id), p).catch(signaler);
+  if (!seulementConsultee) toucher();
 }
+// Suppression définitive (la corbeille passe par majInfo({ supprimeLe })).
 export function supprimerInfo(id: string) {
   if (DEMO) { etat.infos = etat.infos.filter((i) => i.id !== id); prevenir(etat); return; }
   deleteDoc(doc(col("infos"), id)).catch(signaler);
+  deleteDoc(doc(col("historique"), id)).catch(() => {});
+  toucher(id);
+}
+
+// ---------- Historique : les 10 dernières versions du titre et du texte de chaque info ----------
+export type Version = { le: number; titre: string; texte: string; cachee: boolean; chiffre: string | null };
+const historiqueDemo = new Map<string, Version[]>();
+export async function lireHistorique(id: string): Promise<Version[]> {
+  if (DEMO) return historiqueDemo.get(id) ?? [];
+  try { const s = await getDoc(doc(col("historique"), id)); return (s.data()?.versions as Version[]) ?? []; } catch { return []; }
+}
+export async function ajouterVersion(id: string, v: Version) {
+  const liste = [v, ...(await lireHistorique(id))].slice(0, 10);
+  if (DEMO) { historiqueDemo.set(id, liste); return; }
+  setDoc(doc(col("historique"), id), { versions: liste }).catch(signaler);
 }
 // ---------- Images : un document par image (WebP en base64, ou chiffré pour une info cachée) ----------
 export type ImageDoc = { infoId: string; type: string; donnees?: string; chiffre?: string; largeur: number; hauteur: number; creeLe: number };
@@ -122,6 +159,7 @@ const imagesDemo = new Map<string, ImageDoc>();
 export function ecrireImage(id: string, d: ImageDoc) {
   if (DEMO) { imagesDemo.set(id, d); return; }
   setDoc(doc(col("images"), id), d).catch(signaler);
+  toucher();
 }
 export async function lireImage(id: string): Promise<ImageDoc | null> {
   if (DEMO) return imagesDemo.get(id) ?? null;
@@ -136,6 +174,7 @@ export function ecrireSujet(sujet: Sujet) {
   const { id, ...data } = sujet;
   if (DEMO) { etat.sujets = [...etat.sujets.filter((s) => s.id !== id), sujet]; prevenir(etat); return; }
   setDoc(doc(col("sujets"), id), data).catch(signaler);
+  toucher();
 }
 // Supprimer un sujet : ses infos passent dans « À organiser », ses sous-sujets remontent d'un niveau.
 export function supprimerSujet(id: string) {
@@ -159,6 +198,7 @@ export function supprimerSujet(id: string) {
     ops.slice(n, n + 400).forEach((op) => op(lot));
     lot.commit().catch(signaler);
   }
+  toucher();
 }
 
 function semerDemo() {
@@ -170,7 +210,7 @@ function semerDemo() {
     { id: "s4", nom: "Boulot", couleur: "#ff6b5e", parentId: null, creeLe: t },
   ];
   const mk = (id: string, titre: string, texte: string, sujetId: string | null, importance: number, favori: boolean, age: number): Info =>
-    ({ id, titre, texte, sujetId, importance, favori, liens: [], images: [], miniature: null, cachee: false, chiffre: null, creeLe: t - age * j, consulteLe: t - age * j, modifieLe: t - age * j });
+    ({ id, titre, texte, sujetId, importance, favori, liens: [], images: [], miniature: null, supprimeLe: null, cachee: false, chiffre: null, creeLe: t - age * j, consulteLe: t - age * j, modifieLe: t - age * j });
   etat.infos = [
     mk("i1", "Pression des pneus", "2,3 bars à l'avant, 2,1 à l'arrière. À vérifier à froid, une fois par mois.", "s1", 4, true, 0),
     mk("i2", "Vitesse de la lumière", "Environ 300 000 km/s dans le vide.", "s3", 3, false, 1),

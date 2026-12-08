@@ -104,28 +104,53 @@ async function api(url: string, init: RequestInit) {
   if (r.status === 401) { jeton = ""; poser("ns.drive.jeton", null); throw new Error("jeton"); }
   return r;
 }
-export async function envoyer(uid: string, corps: string, empreinte: string) {
+// Écrit un fichier créé par l'appli (son id est partagé entre téléphone et PC dans users/{uid}/meta/drive).
+async function ecrireFichier(uid: string, champ: "fichierId" | "sauvegardeId", nom: string, mime: string, description: string, corps: string) {
   if (!jetonValide()) throw new Error("jeton");
-  const ref = doc(db, "users", uid, "meta", "drive"); // l'id du fichier est partagé entre téléphone et PC
-  let id = (await getDoc(ref)).data()?.fichierId as string | undefined;
-  let fait = false;
+  const ref = doc(db, "users", uid, "meta", "drive");
+  let id = (await getDoc(ref)).data()?.[champ] as string | undefined;
   if (id) {
-    const r = await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": "text/plain; charset=UTF-8" }, body: corps });
-    if (r.ok) fait = true;
-    else if (r.status !== 404 && r.status !== 403) throw new Error("drive-" + r.status); // 404 : fichier supprimé, on le recrée
+    const r = await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": `${mime}; charset=UTF-8` }, body: corps });
+    if (r.ok) return;
+    if (r.status !== 404 && r.status !== 403) throw new Error("drive-" + r.status); // 404 : fichier supprimé, on le recrée
   }
-  if (!fait) {
-    const b = "ns" + Math.random().toString(36).slice(2);
-    const meta = { name: NOM_FICHIER, mimeType: "text/plain", description: "Copie lisible de NeuroSpace (mise à jour automatique)" };
-    const r = await api("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
-      method: "POST",
-      headers: { "Content-Type": `multipart/related; boundary=${b}` },
-      body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${corps}\r\n--${b}--`,
-    });
-    if (!r.ok) throw new Error("drive-" + r.status);
-    id = (await r.json()).id as string;
-    await setDoc(ref, { fichierId: id }, { merge: true });
-  }
+  const b = "ns" + Math.random().toString(36).slice(2);
+  const r = await api("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${b}` },
+    body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: nom, mimeType: mime, description })}\r\n--${b}\r\nContent-Type: ${mime}; charset=UTF-8\r\n\r\n${corps}\r\n--${b}--`,
+  });
+  if (!r.ok) throw new Error("drive-" + r.status);
+  id = (await r.json()).id as string;
+  await setDoc(ref, { [champ]: id }, { merge: true });
+}
+export async function envoyer(uid: string, corps: string, empreinte: string) {
+  await ecrireFichier(uid, "fichierId", NOM_FICHIER, "text/plain", "Copie lisible de NeuroSpace (mise à jour automatique)", corps);
   poser("ns.drive.empreinte", String(hash(empreinte)));
   poser("ns.drive.date", String(Date.now()));
+}
+
+// ---------- Sauvegarde complète (JSON) : infos brutes (cachées toujours chiffrées), sujets, coffre ----------
+export const NOM_SAUVEGARDE = "NeuroSpace - sauvegarde.json";
+export type Sauvegarde = { format: "neurospace-sauvegarde"; version: 1; date: number; par: "appli" | "robot"; infos: Info[]; sujets: Sujet[]; coffre: unknown | null };
+export function sauvegarde(infos: Info[], sujets: Sujet[], coffre: unknown | null): { corps: string; empreinte: string } {
+  const propres = infos.map(({ miniature, ...i }) => i); // les vignettes se recalculent
+  const empreinte = JSON.stringify([propres, sujets, coffre]);
+  const s: Sauvegarde = { format: "neurospace-sauvegarde", version: 1, date: Date.now(), par: "appli", infos: propres as Info[], sujets, coffre };
+  return { corps: JSON.stringify(s), empreinte };
+}
+export const sauvegardeAJour = (empreinte: string) => lire("ns.drive.empreinteJson") === String(hash(empreinte));
+export async function envoyerSauvegarde(uid: string, corps: string, empreinte: string) {
+  await ecrireFichier(uid, "sauvegardeId", NOM_SAUVEGARDE, "application/json", "Sauvegarde complète de NeuroSpace (restauration)", corps);
+  poser("ns.drive.empreinteJson", String(hash(empreinte)));
+}
+export async function lireSauvegarde(uid: string): Promise<Sauvegarde | null> {
+  if (!jetonValide()) throw new Error("jeton");
+  const id = (await getDoc(doc(db, "users", uid, "meta", "drive"))).data()?.sauvegardeId as string | undefined;
+  if (!id) return null;
+  const r = await api(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`, { method: "GET" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error("drive-" + r.status);
+  const s = await r.json();
+  return s?.format === "neurospace-sauvegarde" ? (s as Sauvegarde) : null;
 }

@@ -53,6 +53,14 @@ export const enErreur = () => erreur;
 export const configure = () => !!coffre;
 export const ouvert = () => !!cle;
 export const nbEmpreintes = () => coffre?.empreintes.length ?? 0;
+export const exporter = () => (coffre ? JSON.parse(JSON.stringify(coffre)) : null); // clés verrouillées : sans danger dans une sauvegarde
+// Remet un coffre sauvegardé, seulement s'il n'y en a aucun (jamais écraser des clés existantes).
+export async function restaurer(c: unknown) {
+  if (coffre || !c || typeof c !== "object" || (c as Coffre).version !== 1) return false;
+  if (!DEMO) { const ex = await getDocFromServer(ref()); if (ex.exists()) { coffre = ex.data() as Coffre; return false; } }
+  await sauver(c as Coffre); coffre = c as Coffre; erreur = false; charge = true;
+  return true;
+}
 export const empreintePossible = () => typeof PublicKeyCredential !== "undefined" && !!navigator.credentials?.create;
 
 async function poserCle(raw: Uint8Array<ArrayBuffer>) {

@@ -295,3 +295,23 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 #visionneuse .v-fermer { top: calc(12px + env(safe-area-inset-top)); right: 12px; }
 #visionneuse .v-prec { left: 10px; top: 50%; } #visionneuse .v-suiv { right: 10px; top: 50%; }
 #visionneuse .v-compte { position: absolute; bottom: calc(14px + env(safe-area-inset-bottom)); margin: 0; color: #fff; font-size: 13px; letter-spacing: .1em; }
+
+/* Toast avec action (Annuler) */
+#toast.action { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 16px; }
+#toast button { min-height: 40px; padding: 0 14px; border: 0; background: var(--bg); color: var(--ink); font-size: 13px; }
+
+/* Corbeille et historique */
+.corbeille, .versions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.corbeille li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; }
+.corbeille li > div:first-child { display: grid; gap: 2px; }
+.corbeille b { overflow-wrap: anywhere; font-weight: 600; }
+.corbeille span { color: var(--mut); font-size: 13px; }
+.corbeille .ligne button { flex: 1; }
+.versions li { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.v-tete { width: 100%; display: grid; gap: 2px; text-align: left; border: 0; border-radius: 0; background: none; padding: 12px 14px; text-transform: none; letter-spacing: 0; }
+.v-tete b { font-size: 13px; color: var(--blue); font-weight: 500; }
+.v-tete span { overflow-wrap: anywhere; }
+.v-corps { padding: 0 14px 14px; display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+:root[data-style="terminal"] :is(.corbeille li, .versions li) { border-radius: 3px; }
+#toast.action { width: max-content; max-width: 92vw; }
+#toast.action button { flex: none; white-space: nowrap; letter-spacing: var(--track); text-transform: var(--case); }

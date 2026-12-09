@@ -198,7 +198,7 @@ function texteLisible(infos, sujets) {
       lignes.push("");
       if (i.cachee) { lignes.push("### [Info cachée — contenu chiffré, lisible seulement dans l'appli]"); return; }
       lignes.push("### " + i.titre);
-      lignes.push("Sujet : " + (chemin(i.sujetId) || "à organiser") + " · Importance " + (i.importance || 3) + "/5" + (i.favori ? " · Favori" : "") +
+      lignes.push("Sujet : " + (chemin(i.sujetId) || "à organiser") + " · Importance " + (i.importance || 3) + "/5" + (i.favori ? " · Favori" : "") + " · Réf " + String(i.id).slice(0, 8) +
         " · Créée le " + date(i.creeLe) + " · Modifiée le " + date(i.modifieLe || i.creeLe));
       const liens = (i.liens || []).map(function (l) { return titres[l]; }).filter(Boolean);
       if (liens.length) lignes.push("Liée à : " + liens.join(" ; "));
@@ -210,6 +210,7 @@ function texteLisible(infos, sujets) {
   return ["NEUROSPACE — MA MÉMOIRE",
     "Copie lisible de toutes mes connaissances, mise à jour automatiquement par l'appli NeuroSpace.",
     "Ne pas modifier ce fichier à la main : il est réécrit à chaque changement.",
+    "Pour ajouter ou changer une info : document « NeuroSpace - à ajouter » (blocs ### AJOUT / ### MODIF, « Réf » = référence d'une info).",
     "Dernière mise à jour : " + maintenant + " · " + infos.length + " infos · " + sujets.length + " sujets",
   ].join("\n") + lignes.join("\n") + "\n";
 }

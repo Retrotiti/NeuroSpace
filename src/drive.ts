@@ -79,7 +79,7 @@ export function texte(infos: Info[], sujets: Sujet[]): { corps: string; empreint
       lignes.push("");
       if (i.cachee) { lignes.push("### [Info cachée — contenu chiffré, lisible seulement dans l'appli]"); continue; }
       lignes.push(`### ${i.titre}`);
-      lignes.push(`Sujet : ${chemin(i.sujetId) || "à organiser"} · Importance ${i.importance}/5${i.favori ? " · Favori" : ""} · Créée le ${date(i.creeLe)} · Modifiée le ${date(i.modifieLe)}`);
+      lignes.push(`Sujet : ${chemin(i.sujetId) || "à organiser"} · Importance ${i.importance}/5${i.favori ? " · Favori" : ""} · Réf ${i.id.slice(0, 8)} · Créée le ${date(i.creeLe)} · Modifiée le ${date(i.modifieLe)}`);
       const liens = i.liens.map((l) => titres.get(l)).filter(Boolean);
       if (liens.length) lignes.push(`Liée à : ${liens.join(" ; ")}`);
       if (i.images?.length) lignes.push(`Images : ${i.images.length}`);
@@ -91,6 +91,7 @@ export function texte(infos: Info[], sujets: Sujet[]): { corps: string; empreint
     "NEUROSPACE — MA MÉMOIRE",
     "Copie lisible de toutes mes connaissances, mise à jour automatiquement par l'appli NeuroSpace.",
     "Ne pas modifier ce fichier à la main : il est réécrit à chaque changement.",
+    `Pour ajouter ou changer une info : document « ${NOM_BOITE} » (blocs ### AJOUT / ### MODIF, « Réf » = référence d'une info).`,
     `Dernière mise à jour : ${new Date().toLocaleString("fr-FR")} · ${infos.length} infos · ${sujets.length} sujets`,
   ];
   return { corps: entete.join("\n") + empreinte + "\n", empreinte };

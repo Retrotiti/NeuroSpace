@@ -15,7 +15,7 @@ import * as boite from "./boite";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.15 · boîte d'arrivée";
+const VERSION = "v0.16 · Claude modifie et relie";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -876,13 +876,21 @@ async function releverBoite(forcer: boolean) {
     if (!boite.contientAjout(b.texte)) return;
     const ajouts = boite.lireAjouts(b.texte);
     const neufs = ajouts.length ? await drive.reserverAjouts(compte.uid, ajouts.map((a) => a.cle)) : new Set<string>();
-    const n = ajouterDepuisBoite(ajouts.filter((a) => neufs.has(a.cle)));
+    const r = ajouterDepuisBoite(ajouts.filter((a) => neufs.has(a.cle)));
     await drive.viderBoite(b.id, b.version, boite.MODELE).catch(() => false);
-    if (n) toast(n === 1 ? "1 info ajoutée par Claude" : `${n} infos ajoutées par Claude`);
+    const msg = bilanBoite(r);
+    if (msg) toast(msg);
   } catch { /* on réessaiera plus tard */ }
   finally { releveEnCours = false; }
 }
-function ajouterDepuisBoite(ajouts: boite.Ajout[]): number {
+// Applique les blocs de la boîte : « ### AJOUT » crée une info, « ### MODIF » change une info existante.
+// Les infos cachées ne sont jamais visées (ni trouvées, ni modifiées, ni reliées).
+const pluriel = (n: number, mot: string) => `${n} ${mot}${n > 1 ? "s" : ""}`;
+function bilanBoite(r: { ajoutees: number; modifiees: number; ignorees: number }): string {
+  const p = [r.ajoutees && pluriel(r.ajoutees, "info") + (r.ajoutees > 1 ? " ajoutées" : " ajoutée"), r.modifiees && pluriel(r.modifiees, "info") + (r.modifiees > 1 ? " modifiées" : " modifiée")].filter(Boolean);
+  return p.length ? `Claude : ${p.join(", ")}${r.ignorees ? ` (${r.ignorees} introuvable${r.ignorees > 1 ? "s" : ""})` : ""}` : r.ignorees ? `Claude : ${pluriel(r.ignorees, "info")} introuvable${r.ignorees > 1 ? "s" : ""}` : "";
+}
+function ajouterDepuisBoite(ajouts: boite.Ajout[]): { ajoutees: number; modifiees: number; ignorees: number } {
   const sujets = [...etat.sujets]; // inclut les sujets créés pendant ce relevé
   const trouver = (nom: string, parentId: string | null | undefined) =>
     sujets.find((s) => simple(s.nom) === simple(nom) && (parentId === undefined || s.parentId === parentId));
@@ -898,18 +906,51 @@ function ajouterDepuisBoite(ajouts: boite.Ajout[]): number {
     });
     return parent;
   };
+  const infos = new Map(etat.infos.filter((i) => !i.cachee && !i.supprimeLe).map((i) => [i.id, { ...i }]));
+  const viser = (ref: string): Info | undefined => {
+    const r = ref.trim().replace(/^r[ée]f\s*/i, "");
+    if (r.length >= 6) { const parId = [...infos.values()].filter((i) => i.id.startsWith(r)); if (parId.length === 1) return parId[0]; }
+    const parTitre = [...infos.values()].filter((i) => simple(i.titre) === simple(r));
+    return parTitre.length === 1 ? parTitre[0] : undefined; // deux infos du même titre : trop risqué
+  };
+  const relier = (i: Info, refs: string[]) => {
+    for (const r of refs) { const c = viser(r); if (c && c.id !== i.id && !i.liens.includes(c.id) && !c.liens.includes(i.id)) i.liens = [...i.liens, c.id]; }
+  };
+  let ajoutees = 0, modifiees = 0, ignorees = 0;
   const t = Date.now();
-  for (const a of ajouts) {
-    store.ecrireInfo({ id: store.nouvelId("infos"), titre: a.titre, texte: a.texte, sujetId: sujetPour(a.sujet), importance: a.importance, favori: a.favori,
-      liens: [], images: [], miniature: null, supprimeLe: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+  for (const a of ajouts.filter((x) => x.type === "ajout")) { // d'abord les ajouts : une modif peut viser une info créée juste avant
+    const i: Info = { id: store.nouvelId("infos"), titre: a.titre, texte: a.texte ?? "", sujetId: a.sujet ? sujetPour(a.sujet) : null, importance: a.importance ?? 3, favori: !!a.favori,
+      liens: [], images: [], miniature: null, supprimeLe: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t };
+    infos.set(i.id, i); ajoutees++;
   }
-  return ajouts.length;
+  const changees = new Set<string>();
+  for (const a of ajouts) {
+    if (a.type === "ajout") { const i = [...infos.values()].find((x) => x.creeLe === t && x.titre === a.titre && !changees.has(x.id)); if (i) { relier(i, a.liens); changees.add(i.id); } continue; }
+    const i = viser(a.ref);
+    if (!i) { ignorees++; continue; }
+    if (i.creeLe !== t && !changees.has(i.id)) garderVersion(i.id);
+    if (a.titre) i.titre = a.titre;
+    if (a.sujet) i.sujetId = a.sujet.length ? sujetPour(a.sujet) : null;
+    if (a.importance) i.importance = a.importance;
+    if (a.favori !== null) i.favori = a.favori;
+    if (a.texte !== null) i.texte = a.texte;
+    if (a.ajouter) i.texte = i.texte ? i.texte.replace(/\s+$/, "") + "\n\n" + a.ajouter : a.ajouter;
+    relier(i, a.liens);
+    i.modifieLe = t; changees.add(i.id); if (i.creeLe !== t) modifiees++;
+  }
+  for (const id of changees) store.ecrireInfo(infos.get(id)!);
+  return { ajoutees, modifiees, ignorees };
 }
 setInterval(() => { if (!document.hidden) releverBoite(false); }, 5 * 60_000);
 // Essai en mode démo : ?demo&boite simule un dépôt de Claude.
 if (store.DEMO && new URLSearchParams(location.search).has("boite")) setTimeout(() => {
-  const n = ajouterDepuisBoite(boite.lireAjouts(`### AJOUT\nTitre : Contrôle technique\nSujet : Voiture › Entretien\nImportance : 4\nTexte :\nLe 12 mars 2027.\n### FIN\n### AJOUT\nTitre : Comète de Halley\nSujet : science > astronomie\nTexte : Prochain passage en 2061.\n### FIN`));
-  toast(`${n} infos ajoutées par Claude`);
+  const r = ajouterDepuisBoite(boite.lireAjouts([
+    "### AJOUT", "Titre : Contrôle technique", "Sujet : Voiture › Entretien", "Importance : 4", "Lien : Pression des pneus", "Texte :", "Le 12 mars 2027.", "### FIN",
+    "### MODIF", "Réf : Vitesse de la lumière", "Lien : Contrôle technique", "Ajouter :", "Exactement 299 792 458 m/s.", "### FIN",
+    "### MODIF", "Réf : Idée à ranger", "Sujet : Boulot", "Favori : oui", "### FIN",
+    "### MODIF", "Réf : n'existe pas", "Titre : x", "### FIN",
+  ].join("\n")));
+  toast(bilanBoite(r));
 }, 800);
 // Depuis un appui : renouvelle l'autorisation si besoin, puis envoie.
 async function driveDepuisAppui(premiereFois: boolean) {

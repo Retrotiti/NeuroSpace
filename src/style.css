@@ -368,3 +368,4 @@ mark { background: color-mix(in srgb, var(--red) 35%, transparent); color: var(-
 .grille-act .n2 { background: color-mix(in srgb, var(--red) 55%, var(--line)); }
 .grille-act .n3 { background: color-mix(in srgb, var(--red) 80%, var(--line)); }
 .grille-act .n4 { background: var(--red); box-shadow: 0 0 5px var(--red); }
+.lien-btn.claude { display: block; margin: 2px 2px 8px; color: var(--blue); text-align: left; }

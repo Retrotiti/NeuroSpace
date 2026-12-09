@@ -15,7 +15,7 @@ import * as boite from "./boite";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.16 · Claude modifie et relie";
+const VERSION = "v0.17 · Demander à Claude";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -321,10 +321,11 @@ function htmlZoneListe(): string {
       : chercheActive() ? "Aucune info ne correspond.<br>Essaie un autre mot ou retire un filtre."
       : liste === "organiser" ? "Rien à organiser : toutes tes infos ont un sujet."
       : "Aucune info ici.";
-    return `<p class="vide">${t}</p>`;
+    return `${questionClaude()}<p class="vide">${t}</p>`;
   }
   const m = mots();
-  return `${chercheActive() ? `<p class="compte">${l.length} résultat${l.length > 1 ? "s" : ""}</p>` : ""}<ul class="infos">${l.map((i) => {
+  const ranger = liste === "organiser" && !chercheActive() ? boutonClaude("claude-ranger", "Demander à Claude de ranger ces infos") : "";
+  return `${questionClaude()}${ranger}${chercheActive() ? `<p class="compte">${l.length} résultat${l.length > 1 ? "s" : ""}</p>` : ""}<ul class="infos">${l.map((i) => {
     const s = sujetDe(i.sujetId);
     return `<li style="--c:${s ? esc(s.couleur) : "var(--line)"}">
       <button class="corps" data-act="ouvrir" data-id="${i.id}">
@@ -342,6 +343,7 @@ function htmlZoneCerveau(): string {
   if (!chercheActive()) return `<p class="bandeau"><b>${term ? "Mode mémoire spatiale" : "Cerveau"}</b><span>${troisD ? "3D" : "2D"} · ${etat.infos.length} info${etat.infos.length > 1 ? "s" : ""} · ${n} lien${n > 1 ? "s" : ""}</span></p>`;
   const r = filtrer(etat.infos).sort((a, b) => b.score - a.score || b.i.modifieLe - a.i.modifieLe);
   return `<p class="bandeau"><b>${term ? "Recherche" : "Recherche"}</b><span>${r.length} résultat${r.length > 1 ? "s" : ""} allumé${r.length > 1 ? "s" : ""}</span></p>
+    ${resultatsMasques ? "" : questionClaude()}
     ${resultatsMasques || !mots().length || !r.length ? "" : `<ul class="resultats">${r.slice(0, 6).map(({ i }) =>
       `<li><button data-act="aller" data-id="${i.id}" style="--c:${esc(sujetDe(i.sujetId)?.couleur ?? "var(--line)")}"><i></i><span>${surligner(i.titre)}</span></button></li>`).join("")}
       ${r.length > 6 ? `<li class="plus">+ ${r.length - 6} autre${r.length - 6 > 1 ? "s" : ""} dans le cerveau</li>` : ""}</ul>`}`;
@@ -479,7 +481,7 @@ function htmlLecture(o: Info): string {
     ${htmlSuggestionsLiens(o)}
     ${aReviser(o) ? `<p class="msg">🧠 ${o.rev ? `Prochaine révision ${o.rev.prochaine <= Date.now() ? "dès maintenant" : jourRelatif(o.rev.prochaine)}` : "Sera proposée à la prochaine révision"}</p>` : ""}
     <p class="msg">Créée ${jour(o.creeLe)} · modifiée ${jour(o.modifieLe)}</p>
-    <div class="row"><button class="primaire" data-act="modifier">✎ Modifier</button><button data-act="historique">🕘 Historique</button></div>
+    <div class="row"><button class="primaire" data-act="modifier">✎ Modifier</button><button data-act="historique">🕘 Historique</button>${o.cachee ? "" : `<button data-act="claude-info" aria-label="Demander à Claude à propos de cette info">✦ Claude</button>`}</div>
   </article>`;
 }
 function rafraichirLecture() {
@@ -737,7 +739,7 @@ function trouver(nom: string): Info | undefined {
 const COMMANDES: [string, string][] = [
   ["ajouter <titre>", "Créer une connaissance"], ["chercher <texte>", "Rechercher"], ["viser <nom>", "Centrer et isoler un point"],
   ["synapse <nom>", "Explorer le voisinage"], ["chemin <a> > <b>", "Calculer un chemin"], ["hasard", "Ouvrir une mémoire au hasard"],
-  ["sante", "Diagnostic du cerveau"], ["reviser", "Lancer une révision"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["effacer", "Effacer l'écran"],
+  ["sante", "Diagnostic du cerveau"], ["reviser", "Lancer une révision"], ["claude <question>", "Demander à Claude"], ["2d", "Vue à plat"], ["3d", "Vue en volume"], ["effacer", "Effacer l'écran"],
 ];
 function executer(brut: string) {
   const cmd = brut.trim(); if (!cmd) return;
@@ -747,6 +749,7 @@ function executer(brut: string) {
   switch (mot) {
     case "aide": case "help": COMMANDES.forEach(([c, d]) => ecrire(`<b>${esc(c)}</b> — ${d}`)); break;
     case "effacer": case "clear": case "cls": journal.length = 0; break;
+    case "claude": case "ia": if (!arg) { ecrire("USAGE : claude &lt;question&gt;", "err"); break; } demanderClaude(`Ma question : ${arg}`); ecrire("LIAISON CLAUDE OUVERTE.", "ok"); break;
     case "ajouter": case "add": {
       if (!arg) { ecrire("USAGE : ajouter &lt;titre&gt;", "err"); break; }
       const t = Date.now();
@@ -813,6 +816,19 @@ document.addEventListener("submit", (e) => {
   if ((e.target as HTMLElement).id !== "f-cmd") return;
   e.preventDefault(); lancerCommande(val("cmd"));
 });
+
+// ---------- Demander à Claude : ouvre Claude avec une demande prête (il lit la copie Drive, écrit dans la boîte) ----------
+const CONSIGNE_CLAUDE = `Utilise mon NeuroSpace (mon « deuxième cerveau ») : lis le fichier Google Drive « NeuroSpace - ma mémoire.txt ». ` +
+  `Si tu dois ajouter, changer ou relier des infos, écris des blocs ### AJOUT ou ### MODIF dans le document Google « NeuroSpace - à ajouter » avec l'outil Google Docs (mode d'emploi en tête du document ; « Réf » = référence d'une info dans la copie). ` +
+  `Demande-moi d'abord confirmation avant tout changement d'une info existante. Réponds en français.`;
+function demanderClaude(demande: string) {
+  const texte = `${CONSIGNE_CLAUDE}\n\n${demande}`;
+  navigator.clipboard?.writeText(texte).catch(() => {});
+  window.open("https://claude.ai/new?q=" + encodeURIComponent(texte), "_blank", "noopener");
+  toast("Claude s'ouvre (demande aussi copiée : colle-la si elle n'apparaît pas)");
+}
+const boutonClaude = (act: string, libelle: string) => `<button class="lien-btn claude" data-act="${act}">✦ ${libelle}</button>`;
+const questionClaude = () => recherche.trim() ? boutonClaude("claude-question", `Demander à Claude : « ${esc(recherche.trim().slice(0, 60))} »`) : "";
 
 // ---------- Copie Google Drive ----------
 type DriveEtat = "off" | "ok" | "envoi" | "attente" | "a-autoriser" | "erreur";
@@ -1528,6 +1544,19 @@ function agir(act: string, el: HTMLElement) {
     case "imp": impMin = Number(v); rendre(); break;
     case "periode": periode = Number(v); rendre(); break;
     case "raz": recherche = ""; impMin = 0; periode = 0; resultatsMasques = false; rendre(); break;
+    case "claude-question": demanderClaude(`Ma question : ${recherche.trim()}`); break;
+    case "claude-ranger": {
+      const l = etat.infos.filter((i) => !i.cachee && !i.supprimeLe && sansSujet(i));
+      demanderClaude(`Range mes infos « À organiser » (sans sujet) : ${l.map((i) => `« ${i.titre} » (Réf ${i.id.slice(0, 8)})`).join(", ")}. ` +
+        `Propose pour chacune un sujet (existant de préférence, sinon nouveau) et les liens utiles avec mes autres infos, sous forme de liste. Quand je dis oui, écris les blocs ### MODIF.`);
+      break;
+    }
+    case "claude-info": {
+      const f = feuille, fid = f?.type === "info" ? f.id : null;
+      const o = fid ? etat.infos.find((i) => i.id === fid) : undefined;
+      if (o && !o.cachee) demanderClaude(`À propos de mon info « ${o.titre} » (Réf ${o.id.slice(0, 8)}) : `);
+      break;
+    }
     case "aller": selection = id; liaison = false; resultatsMasques = true; filtresOuverts = false; cerveau.viser(id); $<HTMLInputElement>("q")?.blur(); rendre(); break;
     case "relier": liaison = !liaison; rendre(); break;
     case "deselect": selection = null; liaison = false; rendre(); break;

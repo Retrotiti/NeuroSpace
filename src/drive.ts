@@ -1,7 +1,7 @@
 // Copie lisible de NeuroSpace dans le Google Drive d'Antoine.
 // Un seul fichier texte, créé par l'appli et mis à jour à chaque changement.
 // Avec l'autorisation « drive.file », l'appli ne voit QUE les fichiers qu'elle a créés.
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { doc, getDoc, runTransaction, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
 import type { Info, Sujet } from "./store";
 
@@ -153,4 +153,57 @@ export async function lireSauvegarde(uid: string): Promise<Sauvegarde | null> {
   if (!r.ok) throw new Error("drive-" + r.status);
   const s = await r.json();
   return s?.format === "neurospace-sauvegarde" ? (s as Sauvegarde) : null;
+}
+
+// ---------- Boîte d'arrivée « NeuroSpace - à ajouter » (document Google créé par l'appli) ----------
+// Claude y écrit avec son outil Google Docs ; l'appli le lit (export texte), puis le remet à zéro.
+export const NOM_BOITE = "NeuroSpace - à ajouter";
+const MIME_DOC = "application/vnd.google-apps.document";
+async function idBoite(uid: string, modele: string): Promise<string> {
+  const ref = doc(db, "users", uid, "meta", "drive");
+  const id = (await getDoc(ref)).data()?.boiteId as string | undefined;
+  if (id) {
+    const r = await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=trashed`, { method: "GET" });
+    if (r.ok && !(await r.json()).trashed) return id;
+    if (r.ok || r.status === 404) { /* supprimé : on le recrée */ } else throw new Error("drive-" + r.status);
+  }
+  const b = "ns" + Math.random().toString(36).slice(2);
+  const r = await api("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${b}` },
+    body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: NOM_BOITE, mimeType: MIME_DOC, description: "Boîte d'arrivée de NeuroSpace : Claude y écrit des infos à ajouter" })}\r\n--${b}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${modele}\r\n--${b}--`,
+  });
+  if (!r.ok) throw new Error("drive-" + r.status);
+  const nouveau = (await r.json()).id as string;
+  await setDoc(ref, { boiteId: nouveau }, { merge: true });
+  return nouveau;
+}
+const versionBoite = async (id: string) => {
+  const r = await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=version`, { method: "GET" });
+  if (!r.ok) throw new Error("drive-" + r.status);
+  return String((await r.json()).version);
+};
+// Lit la boîte (la crée au besoin). Renvoie le texte et la version, pour ne vider que si rien n'a bougé entre-temps.
+export async function lireBoite(uid: string, modele: string): Promise<{ id: string; texte: string; version: string }> {
+  if (!jetonValide()) throw new Error("jeton");
+  const id = await idBoite(uid, modele);
+  const version = await versionBoite(id);
+  const r = await api(`https://www.googleapis.com/drive/v3/files/${id}/export?mimeType=text/plain`, { method: "GET" });
+  if (!r.ok) throw new Error("drive-" + r.status);
+  return { id, texte: await r.text(), version };
+}
+export async function viderBoite(id: string, version: string, modele: string): Promise<boolean> {
+  if ((await versionBoite(id)) !== version) return false; // un ajout est arrivé pendant la lecture : on videra la prochaine fois
+  const r = await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": "text/plain; charset=UTF-8" }, body: modele });
+  return r.ok;
+}
+// Marque des ajouts comme faits (une transaction : deux appareils ouverts n'ajoutent pas deux fois la même info).
+export async function reserverAjouts(uid: string, cles: string[]): Promise<Set<string>> {
+  const ref = doc(db, "users", uid, "meta", "boite");
+  return runTransaction(db, async (t) => {
+    const faits: string[] = ((await t.get(ref)).data()?.faits as string[]) ?? [];
+    const neufs = cles.filter((c, k) => !faits.includes(c) && cles.indexOf(c) === k);
+    if (neufs.length) t.set(ref, { faits: [...faits, ...neufs].slice(-300) }, { merge: true });
+    return new Set(neufs);
+  });
 }

@@ -11,10 +11,11 @@ import * as coffre from "./coffre";
 import * as riche from "./texte";
 import * as images from "./images";
 import * as sons from "./sons";
+import * as boite from "./boite";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.14 · petits plus";
+const VERSION = "v0.15 · boîte d'arrivée";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");
@@ -830,6 +831,7 @@ function htmlDrive(): string {
   return `<dl class="stat">
       <dt>État</dt><dd><span class="dot ${cls}"></span>${etatTexte[driveEtat]}</dd>
       <dt>Fichier</dt><dd>${esc(drive.NOM_FICHIER)}</dd>
+      <dt>Boîte</dt><dd>${esc(drive.NOM_BOITE)} <span class="msg">(Claude y dépose des infos, rangées ici à l'ouverture)</span></dd>
       <dt>Copie</dt><dd>${d ? new Date(d).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "jamais"}</dd>
     </dl>
     <div class="row" style="margin-top:12px"><button data-act="drive-maj">Mettre à jour</button><button data-act="drive-off">Désactiver</button></div>`;
@@ -849,7 +851,7 @@ async function copieDrive(forcer: boolean) {
   const { corps, empreinte } = drive.texte(etat.infos, etat.sujets);
   const s = drive.sauvegarde(brutEtat.infos, brutEtat.sujets, coffre.exporter());
   const texteOk = drive.dejaEnvoye(empreinte), jsonOk = drive.sauvegardeAJour(s.empreinte);
-  if (!forcer && texteOk && jsonOk) { if (driveEtat !== "ok") { driveEtat = "ok"; majDriveUi(); } return; }
+  if (!forcer && texteOk && jsonOk) { if (driveEtat !== "ok") { driveEtat = "ok"; majDriveUi(); } releverBoite(false); return; }
   if (!navigator.onLine) { driveEtat = "attente"; majDriveUi(); return; }
   if (!drive.jetonValide()) { driveEtat = "a-autoriser"; majDriveUi(); return; }
   driveEtat = "envoi"; majDriveUi();
@@ -860,7 +862,55 @@ async function copieDrive(forcer: boolean) {
   }
   catch (e: any) { driveEtat = e?.message === "jeton" ? "a-autoriser" : "erreur"; }
   majDriveUi();
+  if (driveEtat === "ok") releverBoite(forcer);
 }
+
+// ---------- Boîte d'arrivée : infos ajoutées par Claude dans « NeuroSpace - à ajouter » ----------
+let dernierReleve = 0, releveEnCours = false;
+async function releverBoite(forcer: boolean) {
+  if (!compte || !etat.pret || !drive.active() || store.DEMO || !navigator.onLine || !drive.jetonValide()) return;
+  if (releveEnCours || (!forcer && Date.now() - dernierReleve < 60_000)) return;
+  releveEnCours = true; dernierReleve = Date.now();
+  try {
+    const b = await drive.lireBoite(compte.uid, boite.MODELE);
+    if (!boite.contientAjout(b.texte)) return;
+    const ajouts = boite.lireAjouts(b.texte);
+    const neufs = ajouts.length ? await drive.reserverAjouts(compte.uid, ajouts.map((a) => a.cle)) : new Set<string>();
+    const n = ajouterDepuisBoite(ajouts.filter((a) => neufs.has(a.cle)));
+    await drive.viderBoite(b.id, b.version, boite.MODELE).catch(() => false);
+    if (n) toast(n === 1 ? "1 info ajoutée par Claude" : `${n} infos ajoutées par Claude`);
+  } catch { /* on réessaiera plus tard */ }
+  finally { releveEnCours = false; }
+}
+function ajouterDepuisBoite(ajouts: boite.Ajout[]): number {
+  const sujets = [...etat.sujets]; // inclut les sujets créés pendant ce relevé
+  const trouver = (nom: string, parentId: string | null | undefined) =>
+    sujets.find((s) => simple(s.nom) === simple(nom) && (parentId === undefined || s.parentId === parentId));
+  const sujetPour = (chemin: string[]): string | null => {
+    let parent: string | null = null;
+    chemin.forEach((nom, k) => {
+      const s = trouver(nom, parent) ?? (k === 0 ? trouver(nom, undefined) : undefined);
+      if (s) { parent = s.id; return; }
+      const id = store.nouvelId("sujets");
+      const p = parent ? sujets.find((x) => x.id === parent) : undefined;
+      const nouveau: Sujet = { id, nom, couleur: p?.couleur ?? PALETTE[sujets.length % PALETTE.length], parentId: parent, creeLe: Date.now() };
+      sujets.push(nouveau); store.ecrireSujet(nouveau); parent = id;
+    });
+    return parent;
+  };
+  const t = Date.now();
+  for (const a of ajouts) {
+    store.ecrireInfo({ id: store.nouvelId("infos"), titre: a.titre, texte: a.texte, sujetId: sujetPour(a.sujet), importance: a.importance, favori: a.favori,
+      liens: [], images: [], miniature: null, supprimeLe: null, cachee: false, chiffre: null, creeLe: t, consulteLe: t, modifieLe: t });
+  }
+  return ajouts.length;
+}
+setInterval(() => { if (!document.hidden) releverBoite(false); }, 5 * 60_000);
+// Essai en mode démo : ?demo&boite simule un dépôt de Claude.
+if (store.DEMO && new URLSearchParams(location.search).has("boite")) setTimeout(() => {
+  const n = ajouterDepuisBoite(boite.lireAjouts(`### AJOUT\nTitre : Contrôle technique\nSujet : Voiture › Entretien\nImportance : 4\nTexte :\nLe 12 mars 2027.\n### FIN\n### AJOUT\nTitre : Comète de Halley\nSujet : science > astronomie\nTexte : Prochain passage en 2061.\n### FIN`));
+  toast(`${n} infos ajoutées par Claude`);
+}, 800);
 // Depuis un appui : renouvelle l'autorisation si besoin, puis envoie.
 async function driveDepuisAppui(premiereFois: boolean) {
   if (!compte) return;
@@ -922,7 +972,8 @@ function verrouillerTout() {
 }
 document.addEventListener("pointerdown", () => { if (coffre.ouvert()) armerVerrou(); }, true);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden || !coffre.ouvert()) return;
+  if (!document.hidden) { releverBoite(false); return; }
+  if (!coffre.ouvert()) return;
   if (feuille?.type === "info") { verrouApres = true; fermer(); } // enregistre d'abord, verrouille ensuite
   else verrouillerTout();
 });

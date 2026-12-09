@@ -15,7 +15,7 @@ import * as boite from "./boite";
 
 registerSW({ immediate: true });
 
-const VERSION = "v0.17 · Demander à Claude";
+const VERSION = "v0.18 · Noms lisibles";
 const PALETTE = ["#e0322b", "#ff6b5e", "#ff9a8b", "#b3201b", "#7a1410", "#3b82f6", "#7fb0ff", "#1e4fae", "#c9c6c2", "#6b7078"];
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app"), feuilleEl = $("feuille"), toastEl = $("toast");

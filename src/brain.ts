@@ -227,17 +227,29 @@ export function creerCerveau(canvas: HTMLCanvasElement, surTouche: (t: { id: str
       for (const n of [u, v]) { ctx.strokeStyle = n.c; ctx.lineWidth = 2; rond(n.sx, n.sy, rayon(n) + 4 + 18 * p); ctx.stroke(); }
     }
 
-    ctx.textAlign = "center"; let reste = 90;
-    for (let i = noeuds.length - 1; i >= 0 && reste > 0; i--) { // les plus proches d'abord
-      const n = noeuds[i], a = vis(n);
-      if (a < 0.5 || n.sx < -60 || n.sx > w + 60 || n.sy < 0 || n.sy > h) continue;
+    // Noms : les plus importants d'abord (choisi, ses voisins, sujets, grosses infos, les plus proches) ;
+    // un nom qui en recouvrirait un déjà écrit n'est pas affiché (il revient en zoomant).
+    ctx.textAlign = "center";
+    const candidats: { n: N; p: number }[] = [];
+    for (let i = noeuds.length - 1; i >= 0; i--) {
+      const n = noeuds[i];
+      if (vis(n) < 0.5 || n.sx < -60 || n.sx > w + 60 || n.sy < 0 || n.sy > h) continue;
       if (n.info && !(n.id === sel || proches.has(n.id) || nbInfos <= 30 || n.k > 1.7 || (garder && garder.size <= 30 && garder.has(n.id)))) continue;
-      reste--;
-      const rr = rayon(n);
+      candidats.push({ n, p: (n.id === sel ? 1e6 : 0) + (proches.has(n.id) ? 1e5 : 0) + (n.info ? 0 : 1e4) + n.r * 100 - i * 0.01 });
+    }
+    candidats.sort((x, y) => y.p - x.p);
+    const places: number[][] = []; let reste = 90;
+    for (const { n } of candidats) {
+      if (reste <= 0) break;
+      const rr = rayon(n), txt = n.titre.length > 22 ? n.titre.slice(0, 21) + "…" : n.titre;
+      ctx.font = `${n.info ? 400 : 600} ${n.info ? 11 : 12}px ${police}`;
+      const lg = ctx.measureText(txt).width / 2 + 3, y = n.info ? n.sy + rr + 14 : n.sy - rr - 8;
+      const boite = [n.sx - lg, y - 11, n.sx + lg, y + 3];
+      if (places.some((b) => boite[0] < b[2] && boite[2] > b[0] && boite[1] < b[3] && boite[3] > b[1])) continue;
+      places.push(boite); reste--;
       ctx.globalAlpha = n.info ? 0.85 : 1;
       ctx.fillStyle = n.info ? "#c9c6c2" : n.c;
-      ctx.font = `${n.info ? 400 : 600} ${n.info ? 11 : 12}px ${police}`;
-      ctx.fillText(n.titre.length > 26 ? n.titre.slice(0, 25) + "…" : n.titre, n.sx, n.info ? n.sy + rr + 14 : n.sy - rr - 8);
+      ctx.fillText(txt, n.sx, y);
     }
     ctx.globalAlpha = 1;
   }
